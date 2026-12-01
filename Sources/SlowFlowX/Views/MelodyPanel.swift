@@ -10,12 +10,12 @@ enum MelodyViewStyle: String, CaseIterable, Identifiable {
 /// Caches tab fingerings so the DP isn't recomputed on every frame.
 @MainActor
 private enum FingeringCache {
-    private static var cache: [String: [TabPosition?]] = [:]
+    private static var cache: [String: TabLayout] = [:]
 
-    static func positions(songID: String, track: MelodyTrack, transpose: Int) -> [TabPosition?] {
-        let key = "\(songID)|\(track.source.rawValue)|\(transpose)|\(track.analyzedAt.timeIntervalSince1970)|\(track.notes.count)|\(track.instrument.id)"
+    static func layout(songID: String, track: MelodyTrack, transpose: Int, grid: RhythmGrid) -> TabLayout {
+        let key = "\(songID)|\(track.source.rawValue)|\(transpose)|\(track.analyzedAt.timeIntervalSince1970)|\(track.notes.count)|\(track.instrument.id)|\(grid.bpm)|\(grid.offset)"
         if let p = cache[key] { return p }
-        let p = TabFingering.positions(for: track.notes, instrument: track.instrument, transpose: transpose)
+        let p = TabFingering.layout(for: track.notes, instrument: track.instrument, transpose: transpose, grid: grid)
         if cache.count > 40 { cache.removeAll() }
         cache[key] = p
         return p
@@ -170,9 +170,11 @@ struct MelodyPanel: View {
                 return SheetEvent(grid: e, start: s.start, end: s.end, frets: frets, mark: nil, down: s.down)
             }
         }
-        let positions = FingeringCache.positions(songID: song.id, track: track, transpose: transpose)
+        // Fingered per tab column: everything drawn together was fingered together.
+        let layout = FingeringCache.layout(songID: song.id, track: track, transpose: transpose, grid: grid)
+        let positions = layout.positions
         guard positions.count == track.notes.count else { return [] }
-        let groups = NoteGrouping.groups(track.notes)
+        let groups = layout.groups
         let starts = groups.map { track.notes[$0[0]].start }
         let ends = groups.map { g in g.map { track.notes[$0].end }.max() ?? track.notes[g[0]].start }
         let q = RhythmQuantizer.quantize(starts: starts, ends: ends, grid: grid, resolution: 1)

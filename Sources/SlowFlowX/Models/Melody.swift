@@ -364,12 +364,23 @@ struct TabPosition: Hashable {
 enum NoteGrouping {
     static let tolerance = 0.035
 
-    /// Indices of `notes` (sorted by start) grouped by common start time.
-    static func groups(_ notes: [MelodyNote]) -> [[Int]] {
+    /// Indices of `notes` (sorted by start) that are played together.
+    /// With a grid, notes whose attacks round to the same 16th are one event — exactly what the
+    /// tab shows as one column, so the fingering is always computed for what you see.
+    /// Without a grid, attacks within `tolerance` seconds are grouped.
+    static func groups(_ notes: [MelodyNote], grid: RhythmGrid? = nil) -> [[Int]] {
         var out: [[Int]] = []
         var groupStart = -Double.infinity
+        var groupStep = Int.min
         for (i, n) in notes.enumerated() {
-            if !out.isEmpty && n.start - groupStart <= tolerance {
+            if let grid {
+                let step = Int(grid.stepPosition(n.start).rounded())
+                if !out.isEmpty && step == groupStep {
+                    out[out.count - 1].append(i)
+                } else {
+                    out.append([i]); groupStep = step
+                }
+            } else if !out.isEmpty && n.start - groupStart <= tolerance {
                 out[out.count - 1].append(i)
             } else {
                 out.append([i]); groupStart = n.start
@@ -379,27 +390,46 @@ enum NoteGrouping {
     }
 }
 
+/// Fingering result: which notes form each tab column, and the string/fret of every note.
+struct TabLayout {
+    let groups: [[Int]]
+    let positions: [TabPosition?]
+}
+
 enum TabFingering {
-    /// A way to fret one event: one position per note of the group (nil = left out).
+    /// A way to fret one column: one position per note (notes that can't be fitted are left out).
     private struct Shape {
         var positions: [Int: TabPosition]   // note index → position
-        var low: Int                        // lowest fretted fret (Int.max if all open)
-        var high: Int                       // highest fretted fret
+        var low: Int                        // lowest fretted fret (0 if all open)
+        var high: Int                       // highest fretted fret (0 if all open)
         var intrinsic: Double               // cost independent of hand position
         var lowestString: Int
     }
 
-    /// Chooses string and fret for every note the way a guitarist would:
-    /// - notes that sound together become a chord shape: one note per string, within a hand span,
-    ///   lower notes on lower strings (notes that can't be fitted are dropped, weakest first);
-    /// - the fretting hand sits in a position (index finger on fret P, covering P…P+3) and a
-    ///   dynamic-programming pass picks the sequence of positions with the least movement,
-    ///   preferring the lower half of the neck and open strings where they fit.
-    /// Returns one position per note; nil where a note was left out of an unplayable chord.
-    static func positions(for notes: [MelodyNote], instrument: TabInstrument, transpose: Int) -> [TabPosition?] {
-        guard !notes.isEmpty else { return [] }
+    /// The fretting hand, as guitar and bass teachers describe it.
+    private struct Hand {
+        let isBass: Bool
+        /// Frets covered above the index finger without stretching: one finger per fret on guitar
+        /// (4 frets); on bass, 3 frets in the low positions (1-2-4 fingering) and 4 higher up.
+        func width(_ pos: Int) -> Int { isBass ? (pos < 7 ? 2 : 3) : 3 }
+        /// Largest comfortable fret span of a chord / double stop starting at fret `low`.
+        func maxSpan(_ low: Int) -> Int { isBass ? (low < 7 ? 2 : 3) : 3 }
+        /// One more fret is possible as a stretch, but only where the frets are narrow enough.
+        func stretchAllowed(_ low: Int) -> Bool { low >= 5 }
+    }
+
+    /// Chooses string and fret for every note the way a player would:
+    /// - notes in one tab column become one chord shape: one note per string, lower notes on lower
+    ///   strings, within the hand's span and with at most four fingers (a barre counts as one);
+    ///   notes that can't be fitted are dropped, weakest first;
+    /// - the hand sits in a position and a dynamic-programming pass finds the sequence of positions
+    ///   with the least, and physically possible, movement (big shifts need time), preferring the
+    ///   lower neck and open strings where they fit.
+    static func layout(for notes: [MelodyNote], instrument: TabInstrument, transpose: Int, grid: RhythmGrid?) -> TabLayout {
+        let groups = NoteGrouping.groups(notes, grid: grid)
+        guard !notes.isEmpty else { return TabLayout(groups: [], positions: []) }
         let tuning = instrument.tuning
-        let groups = NoteGrouping.groups(notes)
+        let hand = Hand(isBass: instrument.isBass)
 
         // Pitch of each note after folding it into the instrument's range.
         var pitch = [Int](repeating: 0, count: notes.count)
@@ -411,19 +441,40 @@ enum TabFingering {
             pitch[i] = m; shift[i] = s
         }
 
+        /// Fingers needed: each run of adjacent strings at the same fret is one finger
+        /// (a barre or a partial barre), every other fretted note one finger.
+        func fingersNeeded(_ pos: [Int: TabPosition]) -> Int {
+            let fretted = pos.values.filter { $0.fret > 0 }.sorted { $0.string < $1.string }
+            var count = 0
+            var prev: TabPosition?
+            for p in fretted {
+                if let q = prev, q.fret == p.fret, q.string == p.string - 1 { prev = p; continue }
+                count += 1
+                prev = p
+            }
+            return count
+        }
+
         func enumerateShapes(_ members: [Int]) -> [Shape] {
             var result: [Shape] = []
             var current: [Int: TabPosition] = [:]
             func rec(_ k: Int, _ minString: Int, _ lo: Int, _ hi: Int) {
                 if result.count > 400 { return }
                 if k == members.count {
-                    let span = hi >= lo ? hi - lo : 0
+                    let low = lo == Int.max ? 0 : lo, high = hi == Int.min ? 0 : hi
+                    let span = high - low
+                    var cost = 0.0
+                    if lo != Int.max && span > hand.maxSpan(low) {
+                        guard span == hand.maxSpan(low) + 1, hand.stretchAllowed(low) else { return }
+                        cost += 1.5
+                    }
+                    guard fingersNeeded(current) <= 4 else { return }
                     let used = current.values.map(\.string).sorted()
                     let skipped = used.count > 1 ? (used.last! - used.first! + 1 - used.count) : 0
                     let opens = current.values.filter { $0.fret == 0 }.count
-                    var cost = Double(max(0, span - 3)) * 1.2 + Double(skipped) * 0.25
-                    if members.count > 1 && opens > 0 && opens < members.count && span > 2 { cost += 0.4 } // awkward mix
-                    result.append(Shape(positions: current, low: lo == Int.max ? Int.max : lo, high: hi,
+                    cost += Double(skipped) * 2.0       // a muted string inside a chord shape is rarely how it's played
+                    if members.count > 1 && opens > 0 && opens < members.count && low > 5 { cost += 0.5 }
+                    result.append(Shape(positions: current, low: low, high: high,
                                         intrinsic: cost, lowestString: used.first ?? 0))
                     return
                 }
@@ -433,7 +484,7 @@ enum TabFingering {
                     guard f >= 0 && f <= instrument.maxFret else { continue }
                     var nlo = lo, nhi = hi
                     if f > 0 { nlo = min(lo, f); nhi = max(hi, f) }
-                    if nhi >= nlo && nhi != Int.min && nlo != Int.max && nhi - nlo > 4 { continue }   // beyond a stretch
+                    if nlo != Int.max && nhi - nlo > 4 { continue }   // never more than a 5-fret stretch
                     current[i] = TabPosition(string: s, fret: f, octaveShift: shift[i])
                     rec(k + 1, s + 1, nlo, nhi)
                     current[i] = nil
@@ -443,17 +494,19 @@ enum TabFingering {
             return result
         }
 
-        // Candidate shapes per group (dropping notes until something is playable).
+        // Candidate shapes per column (dropping notes until something is playable).
         var shapes: [[Shape]] = []
         for g in groups {
-            // one note per pitch, low → high
             var seen = Set<Int>()
             var members = g.sorted { pitch[$0] < pitch[$1] }.filter { seen.insert(pitch[$0]).inserted }
+            // more notes than strings can never be played
+            while members.count > tuning.count, let weakest = members.dropFirst().min(by: { notes[$0].confidence < notes[$1].confidence }) {
+                members.removeAll { $0 == weakest }
+            }
             var found = enumerateShapes(members)
             while found.isEmpty && members.count > 1 {
                 // drop the weakest note other than the lowest (the bass of the chord matters most)
-                let rest = members.dropFirst()
-                if let weakest = rest.min(by: { notes[$0].confidence < notes[$1].confidence }) {
+                if let weakest = members.dropFirst().min(by: { notes[$0].confidence < notes[$1].confidence }) {
                     members.removeAll { $0 == weakest }
                 }
                 found = enumerateShapes(members)
@@ -462,23 +515,33 @@ enum TabFingering {
             shapes.append(found)
         }
 
-        let maxPos = max(1, min(17, instrument.maxFret - 3))
+        let maxPos = max(1, instrument.maxFret - 3)
         let positions = Array(1...maxPos)
         let P = positions.count
 
-        /// Cost of a shape with the hand at `pos` (∞ if it can't be reached).
+        /// Cost of a shape with the index finger at fret `pos` (∞ if the hand can't reach it).
         func reach(_ sh: Shape, _ pos: Int) -> Double {
             var c = sh.intrinsic
             let chord = sh.positions.count > 1
+            let w = hand.width(pos)
             for p in sh.positions.values {
-                if p.fret == 0 { c += chord ? 0.1 : 0.35; continue }
-                if p.fret >= pos && p.fret <= pos + 3 { continue }
-                if p.fret == pos - 1 || p.fret == pos + 4 { c += 1.0; continue }
+                if p.fret == 0 { c += chord ? 0.1 : 0.3; continue }
+                if p.fret >= pos && p.fret <= pos + w { continue }
+                if p.fret == pos + w + 1 {
+                    // pinky stretch: hard in the low positions where the frets are wide
+                    c += pos < 5 ? 2.0 : 1.0
+                    continue
+                }
+                if p.fret == pos - 1 { c += 1.2; continue }       // index finger reaching back
                 return .infinity
             }
             return c
         }
-        func positionCost(_ pos: Int) -> Double { Double(pos) * 0.08 + Double(max(0, pos - 7)) * 0.25 }
+        func positionCost(_ pos: Int) -> Double {
+            // players stay low unless the music goes high; bassists even more so
+            let base = Double(pos) * (hand.isBass ? 0.1 : 0.08)
+            return base + Double(max(0, pos - 7)) * 0.25 + Double(max(0, pos - 12)) * 0.35
+        }
 
         let G = groups.count
         var bestReach = [[Double]](repeating: [Double](repeating: .infinity, count: P), count: G)
@@ -489,12 +552,19 @@ enum TabFingering {
         }
         func gStart(_ gi: Int) -> Double { notes[groups[gi][0]].start }
         func gEnd(_ gi: Int) -> Double { groups[gi].map { notes[$0].end }.max() ?? gStart(gi) }
+        func allOpen(_ gi: Int) -> Bool {
+            !shapes[gi].isEmpty && shapes[gi].allSatisfy { $0.positions.values.allSatisfy { $0.fret == 0 } }
+        }
 
         var cost = (0..<P).map { bestReach[0][$0] + positionCost(positions[$0]) }
         var back: [[Int]] = [Array(repeating: 0, count: P)]
         for gi in 1..<max(1, G) {
-            let gap = gStart(gi) - gEnd(gi - 1)
-            let relax = gap > 1.0 ? 0.35 : (gap > 0.3 ? 0.7 : 1.0)      // rests make shifting easy
+            let between = gStart(gi) - gStart(gi - 1)               // time to get there
+            let rest = gStart(gi) - gEnd(gi - 1)
+            // sliding a chord shape to a new position is everyday rhythm playing
+            let chordMove = groups[gi].count > 1 && groups[gi - 1].count > 1
+            // open strings and rests free the hand to move
+            let relax = (rest > 1.0 || allOpen(gi - 1)) ? 0.35 : (rest > 0.3 ? 0.7 : 1.0)
             var newCost = [Double](repeating: .infinity, count: P)
             var choice = [Int](repeating: 0, count: P)
             for pi in 0..<P {
@@ -502,7 +572,10 @@ enum TabFingering {
                 guard r.isFinite else { continue }
                 var best = Double.infinity, bestJ = 0
                 for pj in 0..<P where cost[pj].isFinite {
-                    let move = pi == pj ? 0 : (1.5 + 0.3 * Double(abs(pi - pj))) * relax
+                    let d = abs(pi - pj)
+                    var move = d == 0 ? 0 : (chordMove ? 0.3 + 0.12 * Double(d) : 0.8 + 0.3 * Double(d)) * relax
+                    // a shift of d frets needs time: about 60 ms plus 25 ms per fret
+                    if d > 2 && !allOpen(gi - 1) && between < 0.06 + 0.025 * Double(d) { move += 20 }
                     if cost[pj] + move < best { best = cost[pj] + move; bestJ = pj }
                 }
                 newCost[pi] = best + r + positionCost(positions[pi])
@@ -537,7 +610,7 @@ enum TabFingering {
             for (i, p) in best.positions { result[i] = p }
             prevString = best.lowestString
         }
-        return result
+        return TabLayout(groups: groups, positions: result)
     }
 }
 
@@ -568,8 +641,9 @@ enum MelodyExport {
                 payload.append((frets, s.down ? "D" : "U", c.name(transpose: transpose)))
             }
         } else {
-            let positions = TabFingering.positions(for: track.notes, instrument: instrument, transpose: transpose)
-            for g in NoteGrouping.groups(track.notes) {
+            let layout = TabFingering.layout(for: track.notes, instrument: instrument, transpose: transpose, grid: grid)
+            let positions = layout.positions
+            for g in layout.groups {
                 var frets: [Int: Int] = [:]
                 for i in g { if let p = positions[i] { frets[p.string] = p.fret } }
                 guard !frets.isEmpty else { continue }

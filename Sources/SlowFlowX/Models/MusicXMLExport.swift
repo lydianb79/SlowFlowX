@@ -97,8 +97,9 @@ enum MusicXMLExport {
                                     instrument: TabInstrument) -> [Event] {
         let notes = track.notes
         guard !notes.isEmpty else { return [] }
-        let positions = tab ? TabFingering.positions(for: notes, instrument: instrument, transpose: transpose) : []
-        let groups = NoteGrouping.groups(notes)
+        let layout = TabFingering.layout(for: notes, instrument: instrument, transpose: transpose, grid: grid)
+        let positions = tab ? layout.positions : []
+        let groups = layout.groups
         let starts = groups.map { notes[$0[0]].start }
         let ends = groups.map { g in g.map { notes[$0].end }.max() ?? notes[g[0]].start }
         let q = RhythmQuantizer.quantize(starts: starts, ends: ends, grid: grid, resolution: 1)
