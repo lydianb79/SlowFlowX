@@ -338,6 +338,31 @@ extension BasicPitch.Options {
 }
 
 enum NoteCleanup {
+    /// Removes short, weak notes more than a major sixth above or below what the part plays
+    /// around them (10th–90th percentile of the notes within ±1 s). Strong notes always stay, so
+    /// real jumps and accents are kept.
+    static func removeOutOfContext(_ notes: [BasicPitch.Note]) -> [BasicPitch.Note] {
+        var keep = [Bool](repeating: true, count: notes.count)
+        var lo = 0
+        for (i, a) in notes.enumerated() {
+            while notes[lo].start < a.start - 1.0 { lo += 1 }
+            var pitches: [Int] = [], amps: [Float] = []
+            var j = lo
+            while j < notes.count && notes[j].start <= a.start + 1.0 {
+                if j != i { pitches.append(notes[j].midi); amps.append(notes[j].amplitude) }
+                j += 1
+            }
+            guard pitches.count >= 4 else { continue }
+            pitches.sort(); amps.sort()
+            let p10 = pitches[Int(Double(pitches.count - 1) * 0.1)]
+            let p90 = pitches[Int((Double(pitches.count - 1) * 0.9).rounded())]
+            let median = amps[amps.count / 2]
+            let outside = a.midi > p90 + 9 || a.midi < p10 - 9
+            if outside && a.end - a.start < 0.3 && a.amplitude < 0.9 * median { keep[i] = false }
+        }
+        return notes.indices.filter { keep[$0] }.map { notes[$0] }
+    }
+
     static func removeSpikes(_ notes: [BasicPitch.Note]) -> [BasicPitch.Note] {
         var keep = [Bool](repeating: true, count: notes.count)
         for i in 1..<(notes.count - 1) {
@@ -438,8 +463,13 @@ enum NoteCleanup {
             notes = out
         }
 
-        // 4. Stray spikes: a short, weaker note that leaps far away from both neighbours and
-        //    comes straight back is an overtone or bleed, not something that was played.
+        // 4. Stray notes: overtones and bleed show up on every instrument as short, weaker notes
+        //    far outside the range the part is playing at that moment. Applies to all parts.
+        if notes.count > 4 {
+            notes = removeOutOfContext(notes)
+        }
+        // 5. In single lines also: a weaker note that leaps far from both neighbours and comes
+        //    straight back.
         if source != .rhythm && notes.count > 2 {
             notes = removeSpikes(notes)
         }
