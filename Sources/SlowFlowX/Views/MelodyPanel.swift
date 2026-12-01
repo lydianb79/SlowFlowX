@@ -310,7 +310,7 @@ private struct RhythmToolbar: View {
                     Label("Update Transcription", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(GhostButtonStyle(active: true))
-                .help("This part was transcribed with an older version. Transcribe again to use the neural note model (real chords and riffs, playable fingering).")
+                .help("This part was transcribed with an older version. Transcribe again for the latest note detection: the neural model for real chords and riffs, and removal of stray overtone notes.")
             }
 
             if !track.usesStrums && !track.isEmpty {

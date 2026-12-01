@@ -338,6 +338,20 @@ extension BasicPitch.Options {
 }
 
 enum NoteCleanup {
+    static func removeSpikes(_ notes: [BasicPitch.Note]) -> [BasicPitch.Note] {
+        var keep = [Bool](repeating: true, count: notes.count)
+        for i in 1..<(notes.count - 1) {
+            let n = notes[i], p = notes[i - 1], q = notes[i + 1]
+            guard n.end - n.start < 0.18,
+                  n.start - p.end < 0.3, q.start - n.end < 0.3 else { continue }
+            let up = n.midi - p.midi >= 10 && n.midi - q.midi >= 10
+            let down = p.midi - n.midi >= 10 && q.midi - n.midi >= 10
+            guard up || down else { continue }
+            if n.amplitude < 0.85 * max(p.amplitude, q.amplitude) { keep[i] = false }
+        }
+        return notes.indices.filter { keep[$0] }.map { notes[$0] }
+    }
+
     /// Turns raw model notes into a readable part: drops overtone "ghost" notes that ride on a
     /// stronger note, limits how many notes may sound together (one for voice and bass, two for
     /// lead, a chord for rhythm) and trims notes so a monophonic line never overlaps itself.
@@ -422,6 +436,12 @@ enum NoteCleanup {
                 out.append(n)
             }
             notes = out
+        }
+
+        // 4. Stray spikes: a short, weaker note that leaps far away from both neighbours and
+        //    comes straight back is an overtone or bleed, not something that was played.
+        if source != .rhythm && notes.count > 2 {
+            notes = removeSpikes(notes)
         }
 
         return notes.map { MelodyNote(start: $0.start, end: max($0.end, $0.start + 0.03), midi: $0.midi, confidence: min(1, $0.amplitude * 1.6)) }

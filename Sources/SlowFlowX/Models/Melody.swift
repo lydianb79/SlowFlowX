@@ -107,7 +107,7 @@ struct MelodyTrack: Codable, Hashable {
     var tuningUserSet: Bool? = nil
     /// "basic-pitch" (neural, polyphonic) or nil (classic single-pitch tracker).
     var engine: String? = nil
-    static let currentVersion = 4
+    static let currentVersion = 5
     var isOutdated: Bool { (version ?? 0) < Self.currentVersion }
     var usesNeuralModel: Bool { engine == "basic-pitch" }
 
@@ -455,15 +455,22 @@ enum TabFingering {
             return count
         }
 
+        /// An octave penalty large enough that a note is only moved when the real pitch can't be
+        /// reached in time (a leap no hand could make), small next to that impossible jump.
+        let octavePenalty = 8.0
+
         func enumerateShapes(_ members: [Int]) -> [Shape] {
             var result: [Shape] = []
             var current: [Int: TabPosition] = [:]
-            func rec(_ k: Int, _ minString: Int, _ lo: Int, _ hi: Int) {
+            // Single notes and double stops may be played an octave away (marked 8va/8vb);
+            // chords keep their voicing.
+            let allowOctaves = members.count <= 2
+            func rec(_ k: Int, _ minString: Int, _ lo: Int, _ hi: Int, _ extra: Double) {
                 if result.count > 400 { return }
                 if k == members.count {
                     let low = lo == Int.max ? 0 : lo, high = hi == Int.min ? 0 : hi
                     let span = high - low
-                    var cost = 0.0
+                    var cost = extra
                     if lo != Int.max && span > hand.maxSpan(low) {
                         guard span == hand.maxSpan(low) + 1, hand.stretchAllowed(low) else { return }
                         cost += 1.5
@@ -479,18 +486,26 @@ enum TabFingering {
                     return
                 }
                 let i = members[k]
-                for s in minString..<tuning.count {
-                    let f = pitch[i] - tuning[s]
-                    guard f >= 0 && f <= instrument.maxFret else { continue }
-                    var nlo = lo, nhi = hi
-                    if f > 0 { nlo = min(lo, f); nhi = max(hi, f) }
-                    if nlo != Int.max && nhi - nlo > 4 { continue }   // never more than a 5-fret stretch
-                    current[i] = TabPosition(string: s, fret: f, octaveShift: shift[i])
-                    rec(k + 1, s + 1, nlo, nhi)
-                    current[i] = nil
+                var options: [(pitch: Int, shift: Int, cost: Double)] = [(pitch[i], shift[i], 0)]
+                if allowOctaves {
+                    if pitch[i] - 12 >= instrument.lowest { options.append((pitch[i] - 12, shift[i] - 1, octavePenalty)) }
+                    if pitch[i] + 12 <= instrument.highest { options.append((pitch[i] + 12, shift[i] + 1, octavePenalty)) }
+                }
+                let usedStrings = Set(current.values.map(\.string))
+                for o in options {
+                    for s in (allowOctaves ? 0 : minString)..<tuning.count where !usedStrings.contains(s) {
+                        let f = o.pitch - tuning[s]
+                        guard f >= 0 && f <= instrument.maxFret else { continue }
+                        var nlo = lo, nhi = hi
+                        if f > 0 { nlo = min(lo, f); nhi = max(hi, f) }
+                        if nlo != Int.max && nhi - nlo > 4 { continue }   // never more than a 5-fret stretch
+                        current[i] = TabPosition(string: s, fret: f, octaveShift: o.shift)
+                        rec(k + 1, s + 1, nlo, nhi, extra + o.cost)
+                        current[i] = nil
+                    }
                 }
             }
-            rec(0, 0, Int.max, Int.min)
+            rec(0, 0, Int.max, Int.min, 0)
             return result
         }
 
