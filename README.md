@@ -64,12 +64,17 @@ Unzip, move **SlowFlowX.app** to Applications, then **right-click → Open** the
 - **Melody transcription**: pick the **vocal melody**, a **lead guitar riff**, the **rhythm guitar** or the **bass line**, and SlowFlowX transcribes it from its isolated stem.
   - **Neural, polyphonic note detection**: notes come from Spotify's open-source **Basic Pitch** model, run natively with **Core ML** (Neural Engine / GPU on Apple Silicon). No Python and no download is needed: the model ships inside the app. It hears **chords, power chords and double stops**, not just a single line, and gets attacks and note lengths right on fast riffs.
   - **Part clean-up**: overtone "ghost" notes riding on a stronger note are removed. Voice and bass are reduced to one line, lead to at most two notes at a time, and rhythm guitar keeps full chords.
+  - **Stray-note filter (all parts)**: short, weak notes far outside the range the part is playing at that moment (overtones and bleed from other instruments) are removed. Strong notes always stay, so real jumps and accents are kept.
   - **Rhythm guitar shows what is really played**: the actual chord voicings and riffs, instead of generic shapes from the chord analysis.
   - If the model can't be loaded, SlowFlowX falls back to the classic single-note tracker (Metal harmonic salience → Viterbi → note segmentation).
 - **Guitar / bass tab in a printed-sheet layout**:
   - Several bars per line, depending on window width, with lines stacked. The current bar is highlighted and the page turns as the song plays.
   - Notes sit on a 16th-note grid with **rhythm notation** underneath (stems, flags, dots, beams per beat). Chord names, bar numbers and beat ticks are shown, plus ↓/↑ strum arrows for the rhythm part.
-  - **Playable fingering**: notes that sound together become a real chord shape (one note per string, within a hand span, lower notes on lower strings). The fretting hand sits in a four-fret position and only moves when it must, preferring the lower neck and open strings where they fit. Notes outside the range are moved by an octave and marked 8va/8vb.
+  - **Playable fingering, for guitar and bass**: every tab column is fingered as one shape, exactly as it's displayed.
+    - **Shapes**: one note per string, lower notes on lower strings, at most four fingers (a barre counts as one), no muted strings inside a shape.
+    - **Hand span**: 4 frets on guitar; on bass 3 frets in the low positions (1-2-4 fingering) and 4 higher up. A one-fret stretch is allowed only from the 5th fret up.
+    - **Moving the hand**: the hand stays in one position and only moves when it must, and big shifts need time. Chord shapes may slide, and rests and open strings free the hand. It prefers the lower neck and open strings where they fit.
+    - **Octave marks**: a note that can't be reached in time, or lies outside the instrument's range, is moved an octave and marked 8va/8vb.
   - **Tunings**: Standard, E♭, Drop D, D, Drop C♯, Drop C, C, Drop B, B, Drop A, 7-string (B, Drop A) and 8-string for guitar; Standard, E♭, Drop D, D, Drop C and 5-string for bass. The tuning is **suggested from the part's lowest notes** and can be changed from the toolbar; the tab is re-fingered instantly.
   - Click anywhere in the tab to jump there.
 - **Tempo and bars** (one tempo per song, shared by all parts):
