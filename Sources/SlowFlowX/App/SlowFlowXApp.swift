@@ -44,6 +44,16 @@ struct SlowFlowXApp: App {
                     .keyboardShortcut("2", modifiers: .command)
                 Divider()
             }
+            CommandMenu("Song") {
+                Button("Re-analyze Chords") { if let id = model.selectedID { model.analyze(id) } }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                    .disabled(model.selectedSong == nil)
+                Button("Refresh Lyrics") { if let id = model.selectedID { model.fetchLyrics(id) } }
+                    .disabled(model.selectedSong == nil)
+                Divider()
+                Button("Separate Stems (Demucs)") { if let id = model.selectedID { model.separateStems(id, engine: .demucs) } }
+                    .disabled(model.selectedSong == nil)
+            }
             CommandMenu("Playback") {
                 Button("Play / Pause") { model.player.togglePlayPause() }
                     .keyboardShortcut("p", modifiers: .command)

@@ -203,10 +203,17 @@ final class AppModel {
         guard let song = songs.first(where: { $0.id == id }), analysisStatus[id] == nil else { return }
         analysisStatus[id] = AnalysisStatus(stage: "Preparing", progress: 0)
         let url = song.audioURL
+        // With separated stems, chords are read from the instruments and the bass gives the root.
+        let fm = FileManager.default
+        func stem(_ k: StemKind) -> URL? {
+            song.stems?.url(k, songID: id).flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil }
+        }
+        let harmony = [StemKind.guitar, .piano, .other].compactMap(stem)
+        let bass = stem(.bass)
         Task {
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try ChordAnalyzer().analyze(url: url) { stage, p in
+                    try ChordAnalyzer().analyze(url: url, harmonyURLs: harmony, bassURL: bass) { stage, p in
                         Task { @MainActor in
                             if self.analysisStatus[id] != nil {
                                 self.analysisStatus[id] = AnalysisStatus(stage: stage, progress: p)
@@ -214,7 +221,22 @@ final class AppModel {
                         }
                     }
                 }.value
-                update(id) { $0.analysis = result }
+                update(id) { s in
+                    if var a = s.analysis {
+                        // Re-analysis replaces chords and key only: tempo and beat grid stay as they are
+                        // (they have their own tools and may have been set by hand or from the drums).
+                        a.chords = result.chords
+                        a.keyRoot = result.keyRoot
+                        a.keyIsMinor = result.keyIsMinor
+                        a.usedMetal = result.usedMetal
+                        a.analyzedAt = result.analyzedAt
+                        a.chordsFromStems = result.chordsFromStems
+                        if a.peaks.isEmpty { a.peaks = result.peaks }
+                        s.analysis = a
+                    } else {
+                        s.analysis = result
+                    }
+                }
             } catch {
                 show("Analysis failed", error.localizedDescription)
             }
@@ -553,6 +575,7 @@ final class AppModel {
                 try Task.checkCancellation()
                 update(id) { $0.stems = set }
                 retempoFromDrums(id)
+                analyze(id)          // chords again, now from the instrument and bass stems
                 estimateLyricsTiming(id, force: true)   // vocals stem gives much better timing
                 if selectedID == id, playStems, let s = songs.first(where: { $0.id == id }) { loadStemsIntoPlayer(s) }
             } catch is CancellationError {

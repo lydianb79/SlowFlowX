@@ -33,11 +33,34 @@ enum ChordQuality: String, Codable, CaseIterable {
 enum ChordNaming {
     static let names = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]
 
+    static let sharpNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+    static let flatNames = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"]
+
     static func noteName(_ pc: Int) -> String { names[((pc % 12) + 12) % 12] }
+
+    static func spelled(_ pc: Int, sharps: Bool) -> String {
+        (sharps ? sharpNames : flatNames)[((pc % 12) + 12) % 12]
+    }
+
+    /// Sharp keys spell accidentals with ♯ (G♯m in E major), flat keys with ♭ (B♭ in F major).
+    static func keyUsesSharps(root: Int, minor: Bool) -> Bool {
+        let major = ((minor ? root + 3 : root) % 12 + 12) % 12
+        return ![5, 10, 3, 8, 1].contains(major)          // F, B♭, E♭, A♭, D♭ use flats
+    }
+
+    /// Spelling for chord names of the song on screen (set from its key, including transpose).
+    /// nil = no key known: the neutral mix of ♯ and ♭ used before.
+    nonisolated(unsafe) static var chordSpellingSharps: Bool?
+
+    static func useSpelling(for analysis: SongAnalysis?, transpose: Int) {
+        chordSpellingSharps = analysis.map { keyUsesSharps(root: $0.keyRoot + transpose, minor: $0.keyIsMinor) }
+    }
 
     static func name(root: Int, quality: ChordQuality, transpose: Int = 0) -> String {
         guard root >= 0, quality != .none else { return "N.C." }
-        return noteName(root + transpose) + quality.suffix
+        let pc = root + transpose
+        let rootName = chordSpellingSharps.map { spelled(pc, sharps: $0) } ?? noteName(pc)
+        return rootName + quality.suffix
     }
 }
 
@@ -74,9 +97,12 @@ struct SongAnalysis: Codable, Hashable {
     var tempoLocked: Bool? = nil
     /// Time of the first beat (seconds), when known.
     var beatOffset: Double? = nil
+    /// Chords were read from the separated instrument stems (bass for the root).
+    var chordsFromStems: Bool? = nil
 
     func keyName(transpose: Int = 0) -> String {
-        ChordNaming.noteName(keyRoot + transpose) + (keyIsMinor ? " minor" : " major")
+        ChordNaming.spelled(keyRoot + transpose, sharps: ChordNaming.keyUsesSharps(root: keyRoot + transpose, minor: keyIsMinor))
+            + (keyIsMinor ? " minor" : " major")
     }
 
     /// Index of the chord active at `time` (binary search).

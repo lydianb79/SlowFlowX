@@ -24,11 +24,18 @@ final class ChordAnalyzer {
     let minFreq: Double = 60
     let maxFreq: Double = 2100
 
-    func analyze(url: URL, progress: @escaping (String, Double) -> Void) throws -> SongAnalysis {
+    /// - Parameters:
+    ///   - harmonyURLs: separated stems that carry the harmony (guitar, piano, other). When given,
+    ///     chords are read from them instead of the full mix, so vocals and drums don't blur them.
+    ///   - bassURL: the bass stem. The bass note decides the chord root (C♯m vs E share two notes;
+    ///     the bass tells them apart). Without it, the low end of the mix is used.
+    func analyze(url: URL, harmonyURLs: [URL] = [], bassURL: URL? = nil,
+                 progress: @escaping (String, Double) -> Void) throws -> SongAnalysis {
         progress("Decoding audio", 0.02)
         let samples = try AudioLoader.loadMono(url: url, sampleRate: sampleRate)
         guard samples.count > fftSize * 2 else { throw AnalysisError.tooShort }
         let duration = Double(samples.count) / sampleRate
+        let usedStems = !harmonyURLs.isEmpty
 
         progress("Rendering waveform", 0.08)
         let peaks = Self.peaks(samples, count: 2400)
@@ -36,9 +43,36 @@ final class ChordAnalyzer {
         progress("Estimating tempo", 0.10)
         let bpm = Self.estimateTempo(samples, sampleRate: sampleRate)
 
+        // Harmony source: the instrument stems mixed together, or the full mix.
+        var harmony = samples
+        if usedStems {
+            progress("Loading instrument stems", 0.12)
+            var mix = [Float](repeating: 0, count: samples.count)
+            for u in harmonyURLs {
+                guard let x = try? AudioLoader.loadMono(url: u, sampleRate: sampleRate) else { continue }
+                for i in 0..<min(mix.count, x.count) { mix[i] += x[i] }
+            }
+            if mix.contains(where: { $0 != 0 }) { harmony = mix }
+        }
+
         progress("Computing spectrum", 0.14)
-        let spec = try spectrogram(samples) { p in progress("Computing spectrum", 0.14 + 0.46 * p) }
+        let spec = try spectrogram(harmony, minFreq: minFreq, maxFreq: maxFreq) { p in
+            progress("Computing spectrum", 0.14 + 0.40 * p)
+        }
         let frames = spec.frames, bins = spec.bins
+
+        progress("Reading the bass line", 0.56)
+        var bassSamples = samples
+        if let b = bassURL, let x = try? AudioLoader.loadMono(url: b, sampleRate: sampleRate) { bassSamples = x }
+        var bass = try bassChroma(bassSamples, frames: frames)
+        if bassURL != nil && usedStems {
+            // Passages without bass (e.g. a first verse with piano only): take the lowest notes of
+            // the instruments instead, at half weight.
+            let low = try bassChroma(harmony, frames: frames)
+            for f in 0..<frames where bass[(f * 12)..<(f * 12 + 12)].allSatisfy({ $0 == 0 }) {
+                for p in 0..<12 { bass[f * 12 + p] = 0.5 * low[f * 12 + p] }
+            }
+        }
 
         // Map every FFT bin to a pitch class, weighted by how close it is to the semitone centre.
         var binPC = [Int32](repeating: -1, count: bins)
@@ -93,41 +127,69 @@ final class ChordAnalyzer {
             usedMetal = false
             scores = Self.cpuScore(chroma: chroma, frames: frames, templates: templates, templateCount: tCount)
         }
+        // Bass evidence: a chord whose root (or, for inversions, third/fifth) is in the bass wins.
+        let bassWeight: Float = bassURL != nil ? 0.16 : 0.08
+        var combined = scores
+        for f in 0..<frames {
+            for t in 0..<tCount {
+                let r = rootOf[t]
+                let third = (r + (qualityOf[t] == .minor || qualityOf[t] == .minor7 ? 3 : 4)) % 12
+                let fifth = (r + 7) % 12
+                let b = bass[f * 12 + r] + 0.3 * bass[f * 12 + third] + 0.2 * bass[f * 12 + fifth]
+                combined[f * tCount + t] += bassWeight * b
+            }
+        }
 
         progress("Decoding chord sequence", 0.86)
         let medianEnergy = Self.median(energy)
-        let path = Self.viterbi(scores: scores, frames: frames, templateCount: tCount,
-                                qualityOf: qualityOf, energy: energy, medianEnergy: medianEnergy)
-
-        progress("Building chord chart", 0.94)
         let frameDur = Double(hop) / sampleRate
         let offset = Double(fftSize) / 2 / sampleRate
-        var segments: [ChordSegment] = []
-        var runStart = 0
-        for f in 1...frames {
-            if f == frames || path[f] != path[runStart] {
-                let s = path[runStart]
-                var conf: Float = 0
-                if s < tCount {
-                    for k in runStart..<f { conf += scores[k * tCount + s] }
-                    conf /= Float(f - runStart)
-                }
-                let start = runStart == 0 ? 0 : Double(runStart) * frameDur + offset
-                let end = f == frames ? duration : Double(f) * frameDur + offset
-                segments.append(ChordSegment(
-                    start: start, end: end,
-                    root: s < tCount ? rootOf[s] : -1,
-                    quality: s < tCount ? qualityOf[s] : .none,
-                    confidence: conf))
-                runStart = f
-            }
-        }
-        segments = Self.cleanUp(segments, minDuration: 0.45)
 
-        let key = Self.estimateKey(keyProfile)
+        func decode(bias: [Float]) -> [ChordSegment] {
+            let path = Self.viterbi(scores: combined, frames: frames, templateCount: tCount,
+                                    qualityOf: qualityOf, bias: bias, energy: energy, medianEnergy: medianEnergy)
+            var segments: [ChordSegment] = []
+            var runStart = 0
+            for f in 1...frames {
+                if f == frames || path[f] != path[runStart] {
+                    let s = path[runStart]
+                    var conf: Float = 0
+                    if s < tCount {
+                        for k in runStart..<f { conf += scores[k * tCount + s] }
+                        conf /= Float(f - runStart)
+                    }
+                    let start = runStart == 0 ? 0 : Double(runStart) * frameDur + offset
+                    let end = f == frames ? duration : Double(f) * frameDur + offset
+                    segments.append(ChordSegment(
+                        start: start, end: end,
+                        root: s < tCount ? rootOf[s] : -1,
+                        quality: s < tCount ? qualityOf[s] : .none,
+                        confidence: conf))
+                    runStart = f
+                }
+            }
+            return Self.cleanUp(segments, minDuration: 0.45)
+        }
+
+        // Pass 1 without assumptions, to find the key.
+        var segments = decode(bias: [Float](repeating: 1, count: tCount))
+        var key = Self.estimateKey(chords: segments, profile: keyProfile)
+
+        // Pass 2: chords that belong to the key are slightly preferred, as a musician hearing the
+        // song would (C♯m rather than C♯7 in E major). Strong evidence still wins.
+        progress("Building chord chart", 0.94)
+        let bias = (0..<tCount).map { t -> Float in
+            let probe = ChordSegment(start: 0, end: 1, root: rootOf[t], quality: qualityOf[t], confidence: 1)
+            return Self.isDiatonic(probe, key: key.root, minor: key.minor) ? 1.0 : 0.95
+        }
+        segments = decode(bias: bias)
+        key = Self.estimateKey(chords: segments, profile: keyProfile)
+
         progress("Done", 1)
-        return SongAnalysis(chords: segments, keyRoot: key.root, keyIsMinor: key.minor,
-                            bpm: bpm, peaks: peaks, analyzedAt: Date(), usedMetal: usedMetal)
+        var result = SongAnalysis(chords: segments, keyRoot: key.root, keyIsMinor: key.minor,
+                                  bpm: bpm, peaks: peaks, analyzedAt: Date(), usedMetal: usedMetal)
+        result.chordsFromStems = usedStems
+        return result
     }
 
     // MARK: - STFT
@@ -139,7 +201,7 @@ final class ChordAnalyzer {
         let minBin: Int
     }
 
-    private func spectrogram(_ x: [Float], progress: (Double) -> Void) throws -> Spectrogram {
+    private func spectrogram(_ x: [Float], minFreq: Double, maxFreq: Double, progress: (Double) -> Void) throws -> Spectrogram {
         let n = fftSize, half = n / 2
         let log2n = vDSP_Length(log2(Double(n)))
         guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else { throw AnalysisError.fftSetup }
@@ -187,6 +249,45 @@ final class ChordAnalyzer {
         return Spectrogram(mags: mags, frames: frames, bins: bins, minBin: minBin)
     }
 
+    // MARK: - Bass
+
+    /// Pitch class of the bass per frame (35–260 Hz), normalised so the strongest bass note is 1.
+    /// Frames where the bass is silent stay at zero and don't influence the chord.
+    private func bassChroma(_ x: [Float], frames: Int) throws -> [Float] {
+        var out = [Float](repeating: 0, count: frames * 12)
+        guard x.count > fftSize else { return out }
+        let spec = try spectrogram(x, minFreq: 35, maxFreq: 260) { _ in }
+        let n = min(frames, spec.frames)
+        var energy = [Float](repeating: 0, count: n)
+        var binPC = [Int](repeating: 0, count: spec.bins)
+        var binW = [Float](repeating: 0, count: spec.bins)
+        for b in 0..<spec.bins {
+            let freq = Double(b + spec.minBin) * sampleRate / Double(fftSize)
+            let midi = 69 + 12 * log2(freq / 440)
+            let nearest = midi.rounded()
+            binW[b] = Float(max(0, cos((midi - nearest) * .pi)))
+            binPC[b] = ((Int(nearest) % 12) + 12) % 12
+        }
+        for f in 0..<n {
+            for b in 0..<spec.bins {
+                let pc = binPC[b]
+                let v = spec.mags[f * spec.bins + b] * binW[b]
+                out[f * 12 + pc] += v
+                energy[f] += v
+            }
+        }
+        out = Self.smooth(out, frames: frames, radius: 3)
+        let voiced = energy.filter { $0 > 0 }
+        guard !voiced.isEmpty else { return out }
+        let floor = Self.median(voiced) * 0.2
+        for f in 0..<n {
+            let row = out[(f * 12)..<(f * 12 + 12)]
+            let mx = row.max() ?? 0
+            for p in 0..<12 { out[f * 12 + p] = (energy[f] > floor && mx > 0) ? out[f * 12 + p] / mx : 0 }
+        }
+        return out
+    }
+
     // MARK: - Templates
 
     /// Harmonic-aware chord templates. Each chord tone also contributes energy at its
@@ -217,13 +318,16 @@ final class ChordAnalyzer {
     // MARK: - Viterbi
 
     private static func viterbi(scores: [Float], frames: Int, templateCount: Int, qualityOf: [ChordQuality],
-                                energy: [Float], medianEnergy: Float) -> [Int] {
+                                bias: [Float], energy: [Float], medianEnergy: Float) -> [Int] {
         let S = templateCount + 1                    // last state = "no chord"
         let noChord = templateCount
         let beta: Float = 18
         let logStay: Float = log(0.94)
         let logSwitch: Float = log(0.06 / Float(S - 1))
-        let factor: [Float] = qualityOf.map { ($0 == .dominant7 || $0 == .minor7) ? 0.965 : 1.0 }
+        // Chord charts mostly use plain triads: a 7th has to be clearly heard to be named.
+        let factor: [Float] = qualityOf.enumerated().map { i, q in
+            ((q == .dominant7 || q == .minor7) ? 0.94 : 1.0) * bias[i]
+        }
 
         func emission(_ t: Int, _ s: Int) -> Float {
             if s == noChord {
@@ -297,6 +401,70 @@ final class ChordAnalyzer {
     }
 
     // MARK: - Key
+
+    /// Key from the chords themselves: every key scores the time its diatonic chords are played,
+    /// loses for chords that don't belong, and gains for its tonic chord (most of all when the
+    /// song starts or ends on it). E, B, C♯m, A and G♯m all belong to E major, while A rules
+    /// out B major. The pitch profile only breaks ties (e.g. a major key vs. its relative minor).
+    static func estimateKey(chords: [ChordSegment], profile: [Float]) -> (root: Int, minor: Bool) {
+        let real = chords.filter(\.isChord)
+        let total = real.reduce(0) { $0 + $1.duration }
+        guard total > 5 else { return estimateKey(profile) }
+
+        func isMinor(_ q: ChordQuality) -> Bool { q == .minor || q == .minor7 }
+        func diatonic(_ c: ChordSegment, key: Int, minor: Bool) -> Bool { isDiatonic(c, key: key, minor: minor) }
+
+        let profileScores = (0..<24).map { k -> Float in
+            let rotated = (0..<12).map { profile[($0 + k % 12) % 12] }
+            return Self.correlation(rotated, k < 12 ? Self.majorProfile : Self.minorProfile)
+        }
+        var best = (root: 0, minor: false, score: -Double.infinity)
+        for k in 0..<24 {
+            let root = k % 12, minor = k >= 12
+            var score = 0.0
+            for c in real {
+                score += diatonic(c, key: root, minor: minor) ? c.duration : -0.6 * c.duration
+                let tonic = c.root == root && isMinor(c.quality) == minor
+                if tonic { score += 0.6 * c.duration }
+            }
+            if let first = real.first, first.root == root, isMinor(first.quality) == minor { score += 0.05 * total }
+            if let last = real.last, last.root == root, isMinor(last.quality) == minor { score += 0.1 * total }
+            score += 0.15 * total * Double(profileScores[k])
+            if score > best.score { best = (root, minor, score) }
+        }
+        return (best.root, best.minor)
+    }
+
+    /// The chord belongs to the key (V may carry a 7th; ii, iii, vi may be m7).
+    static func isDiatonic(_ c: ChordSegment, key: Int, minor: Bool) -> Bool {
+        let deg = ((c.root - key) % 12 + 12) % 12
+        let m = c.quality == .minor || c.quality == .minor7
+        if !minor {
+            switch deg {
+            case 0, 5: return !m && c.quality != .dominant7      // I, IV
+            case 7: return !m                                       // V, V7
+            case 2, 4, 9: return m                                  // ii, iii, vi
+            default: return false
+            }
+        } else {
+            switch deg {
+            case 0, 5: return m                                     // i, iv
+            case 7: return true                                     // v or V(7)
+            case 3, 8, 10: return !m && c.quality != .dominant7     // III, VI, VII
+            default: return false
+            }
+        }
+    }
+
+    private static let majorProfile: [Float] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+    private static let minorProfile: [Float] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+
+    private static func correlation(_ a: [Float], _ b: [Float]) -> Float {
+        let ma = a.reduce(0, +) / 12, mb = b.reduce(0, +) / 12
+        var num: Float = 0, da: Float = 0, db: Float = 0
+        for i in 0..<12 { num += (a[i] - ma) * (b[i] - mb); da += (a[i] - ma) * (a[i] - ma); db += (b[i] - mb) * (b[i] - mb) }
+        return da > 0 && db > 0 ? num / sqrt(da * db) : 0
+    }
 
     private static func estimateKey(_ profile: [Float]) -> (root: Int, minor: Bool) {
         let major: [Float] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]

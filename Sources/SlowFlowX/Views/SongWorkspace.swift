@@ -31,6 +31,8 @@ struct SongWorkspace: View {
     private let preferredLower: CGFloat = 380
 
     var body: some View {
+        // Chord names are spelled for the song's key (G♯m in E major, A♭m in A♭ major).
+        let _ = ChordNaming.useSpelling(for: song.analysis, transpose: model.player.pitchSemitones)
         VStack(spacing: 0) {
             GeometryReader { geo in
                 // No scrolling: the waveform gives up height on small windows, the lower panel
