@@ -149,7 +149,7 @@ struct TransportBar: View {
             }
         }
         .padding(.horizontal, 24)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
         .background(
             theme.surfaceColor
                 .overlay(alignment: .top) { Rectangle().fill(theme.borderColor).frame(height: 1) }

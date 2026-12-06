@@ -7,64 +7,61 @@ enum LowerPane: String, CaseIterable, Identifiable {
     var icon: String { self == .chordsLyrics ? "text.quote" : "music.note.list" }
 }
 
-private struct TopSectionHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+/// Height of the zoomable waveform, chosen per window height (set by SongWorkspace).
+private struct WaveformHeightKey: EnvironmentKey { static let defaultValue: CGFloat = 96 }
+extension EnvironmentValues {
+    var waveformHeight: CGFloat {
+        get { self[WaveformHeightKey.self] }
+        set { self[WaveformHeightKey.self] = newValue }
+    }
 }
 
 struct SongWorkspace: View {
     @Environment(AppModel.self) private var model
     @Environment(\.appTheme) private var theme
+    @Environment(\.sidebarHidden) private var sidebarHidden
     @AppStorage("lowerPane") private var paneRaw = LowerPane.chordsLyrics.rawValue
-    @State private var topHeight: CGFloat = 320
     let song: Song
 
-    /// Below this the lower panel would get cramped, so the workspace scrolls instead of overlapping.
-    private let minLowerHeight: CGFloat = 470
-    private let spacing: CGFloat = 14
+    private let spacing: CGFloat = 10
+    /// Everything above the lower panel except the waveform itself
+    /// (header, waveform card chrome, stems bar, spacing and padding).
+    private let fixedTop: CGFloat = 270
+    /// The chords/lyrics or tab panel gets at least this much before the waveform grows.
+    private let preferredLower: CGFloat = 380
 
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geo in
-                let lowerHeight = max(minLowerHeight, geo.size.height - topHeight - spacing * 2)
-                ScrollView(.vertical) {
-                    VStack(spacing: spacing) {
-                        // Header, waveform and stems always keep their natural height.
-                        VStack(spacing: spacing) {
-                            SongHeader(song: song)
-                            WaveformPanel(song: song)
-                            StemMixerBar(song: song)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .background(
-                            GeometryReader { g in
-                                Color.clear.preference(key: TopSectionHeightKey.self, value: g.size.height)
-                            }
-                        )
-
-                        // The lower panel fills the remaining height (and scrolls internally).
-                        Group {
-                            if paneRaw == LowerPane.melody.rawValue {
-                                MelodyPanel(song: song)
-                            } else {
-                                HStack(alignment: .top, spacing: spacing) {
-                                    ChordsPanel(song: song)
-                                        .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
-                                    LyricsPanel(song: song)
-                                        .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
-                                }
+                // No scrolling: the waveform gives up height on small windows, the lower panel
+                // takes whatever is left.
+                let wave = min(110, max(56, geo.size.height - fixedTop - preferredLower))
+                VStack(spacing: spacing) {
+                    SongHeader(song: song)
+                        .padding(.leading, sidebarHidden ? 78 : 0)   // clear the window buttons
+                    WaveformPanel(song: song)
+                        .environment(\.waveformHeight, wave)
+                    StemMixerBar(song: song)
+                    Group {
+                        if paneRaw == LowerPane.melody.rawValue {
+                            MelodyPanel(song: song)
+                        } else {
+                            HStack(alignment: .top, spacing: spacing) {
+                                ChordsPanel(song: song)
+                                    .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+                                LyricsPanel(song: song)
+                                    .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
                             }
                         }
-                        .frame(height: lowerHeight)
-                        .clipped()
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, spacing)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .layoutPriority(-1)
+                    .clipped()
                 }
-                .scrollIndicators(geo.size.height - topHeight - spacing * 2 < minLowerHeight ? .automatic : .hidden)
-                .onPreferenceChange(TopSectionHeightKey.self) { h in
-                    if abs(h - topHeight) > 0.5 { topHeight = h }
-                }
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                .padding(.bottom, spacing)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             }
 
             // The transport always keeps its full height and stays pinned to the bottom.
@@ -88,19 +85,21 @@ private struct SongHeader: View {
 
     var body: some View {
         let transpose = model.player.pitchSemitones
-        HStack(alignment: .center, spacing: 16) {
-            ArtworkView(url: song.thumbnailURL, size: 72, corner: 14)
-                .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+        HStack(alignment: .center, spacing: 12) {
+            ArtworkView(url: song.thumbnailURL, size: 50, corner: 10)
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(song.displayTitle)
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                    .foregroundStyle(theme.textColor)
-                    .lineLimit(1)
-                Text(song.displayArtist)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(theme.subtextColor)
-                    .lineLimit(1)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(song.displayTitle)
+                        .font(.system(size: 19, weight: .bold, design: .rounded))
+                        .foregroundStyle(theme.textColor)
+                        .lineLimit(1)
+                    Text(song.displayArtist)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(theme.subtextColor)
+                        .lineLimit(1)
+                }
                 HStack(spacing: 8) {
                     if let a = song.analysis {
                         StatChip(icon: "music.quarternote.3", label: "Key", value: a.keyName(transpose: transpose))
@@ -229,6 +228,7 @@ private struct WaveformPanel: View {
     @State private var viewport = WaveformViewport()
     @State private var hover: Double?
     @State private var dragSelection: (Double, Double)?
+    @Environment(\.waveformHeight) private var waveHeight
 
     var body: some View {
         let player = model.player
@@ -241,7 +241,7 @@ private struct WaveformPanel: View {
         let loopB = dragSelection.map { max($0.0, $0.1) } ?? player.loopEnd.map { $0 / duration }
         let hasLoop = player.loopStart != nil && player.loopEnd != nil
 
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             // Toolbar
             HStack(spacing: 8) {
                 Text(formatTime(player.currentTime))
@@ -304,7 +304,7 @@ private struct WaveformPanel: View {
                 viewport.center(on: t)
                 viewport.follow = false
             }
-            .frame(height: 20)
+            .frame(height: 16)
 
             // Time ruler + zoomable waveform
             GeometryReader { geo in
@@ -312,7 +312,7 @@ private struct WaveformPanel: View {
                 VStack(spacing: 2) {
                     TimeRuler(viewStart: viewport.start * duration, viewEnd: viewport.end * duration,
                               step: gridStep(width: width, duration: duration))
-                        .frame(height: 14)
+                        .frame(height: 12)
                     ZStack {
                         if MetalContext.shared != nil {
                             WaveformMetalView(
@@ -344,7 +344,7 @@ private struct WaveformPanel: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
-            .frame(height: 106)
+            .frame(height: waveHeight + 14)
 
             if let analysis = song.analysis {
                 ChordLane(chords: analysis.chords,
@@ -353,10 +353,10 @@ private struct WaveformPanel: View {
                           transpose: transpose) { seg in
                     player.seek(to: seg.start)
                 }
-                .frame(height: 26)
+                .frame(height: 24)
             }
         }
-        .card(padding: 14)
+        .card(padding: 10)
         .onAppear { viewport.setDuration(duration) }
         .onChange(of: song.id) { _, _ in viewport.fit(); viewport.follow = true; dragSelection = nil }
         .onChange(of: player.duration) { _, d in viewport.setDuration(d) }

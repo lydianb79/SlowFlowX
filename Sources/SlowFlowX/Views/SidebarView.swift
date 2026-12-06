@@ -27,7 +27,12 @@ struct SidebarView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .padding(.bottom, 14)
+            .padding(.bottom, 12)
+
+            // Add a song: lives here so the song workspace gets the full height.
+            ImportBar(compact: true)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(theme.subtextColor)
