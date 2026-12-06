@@ -100,7 +100,7 @@ private struct LyricsScroller: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(lyrics.lines) { line in
                         LyricRow(line: line,
-                                 chordNames: chordNames(for: line),
+                                 sheet: chordSheet(for: line),
                                  state: rowState(line.id, current: current),
                                  synced: lyrics.hasTiming)
                             .id(line.id)
@@ -137,16 +137,102 @@ private struct LyricsScroller: View {
         return id < current ? .past : .upcoming
     }
 
-    /// Chords that sound during this line (shown above it like a chord sheet).
-    private func chordNames(for line: LyricLine) -> [String] {
-        guard let start = line.time, !chords.isEmpty else { return [] }
-        let nextTime = lyrics.lines.first(where: { ($0.time ?? -1) > start })?.time ?? (start + 6)
-        var names: [String] = []
-        for seg in chords where seg.isChord && seg.end > start + 0.15 && seg.start < nextTime - 0.15 {
-            let n = seg.name(transpose: transpose)
-            if names.last != n { names.append(n) }
+    /// Lays the chords out like a chord sheet: each chord above the word where it changes.
+    /// LRCLIB only times whole lines, so the words are spread over the sung part of the line by
+    /// syllable count; chords played after the singing (fills, instrumental bars) are listed
+    /// after the line instead of being drawn over words that aren't sung then.
+    private func chordSheet(for line: LyricLine) -> ChordSheetLine {
+        let words = line.text.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        var out = words.map { ChordSheetLine.Word(text: $0, chords: []) }
+        guard let start = line.time, !chords.isEmpty else { return ChordSheetLine(words: out, after: []) }
+        let next = lyrics.lines.first(where: { ($0.time ?? -1) > start })?.time ?? (start + 6)
+
+        // When each word is sung: syllable-weighted over the sung length of the line
+        // (about 0.3 s per syllable, never past the next line).
+        let syllables = words.map { ChordSheetLine.syllableCount($0) }
+        let total = max(1, syllables.reduce(0, +))
+        let sungLength = min(next - start, max(1.0, Double(total) * 0.3 + 0.5))
+        let sungEnd = start + sungLength
+        var wordStart: [Double] = []
+        var acc = 0
+        for n in syllables {
+            wordStart.append(start + Double(acc) / Double(total) * sungLength)
+            acc += n
         }
-        return names
+
+        var after: [String] = []
+        var last: String?
+        for seg in chords where seg.isChord && seg.end > start + 0.1 && seg.start < next - 0.1 {
+            let name = seg.name(transpose: transpose)
+            if name == last { continue }            // the same chord continuing
+            last = name
+            let t = max(seg.start, start)            // a chord carried over from before sits on the first word
+            if !out.isEmpty && t < sungEnd - 0.05 {
+                // players change a moment before the syllable, so allow a small lead
+                let idx = wordStart.lastIndex { $0 <= t + 0.12 } ?? 0
+                if out[idx].chords.last != name { out[idx].chords.append(name) }
+            } else {
+                after.append(name)
+            }
+        }
+        return ChordSheetLine(words: out, after: after)
+    }
+}
+
+/// One lyric line with its chords attached to words.
+struct ChordSheetLine {
+    struct Word: Hashable {
+        var text: String
+        var chords: [String]
+    }
+    var words: [Word]
+    /// Chords played after the sung part of the line (until the next line).
+    var after: [String]
+
+    var hasChords: Bool { !after.isEmpty || words.contains { !$0.chords.isEmpty } }
+
+    /// Rough syllable count: groups of vowels (works for English and German lyrics).
+    static func syllableCount(_ word: String) -> Int {
+        let vowels = Set("aeiouyäöüàáâèéêìíîòóôùúûAEIOUYÄÖÜÀÁÂÈÉÊÌÍÎÒÓÔÙÚÛ")
+        var count = 0, inVowel = false
+        for ch in word {
+            let v = vowels.contains(ch)
+            if v && !inVowel { count += 1 }
+            inVowel = v
+        }
+        let lower = word.lowercased()
+        if count > 1 && lower.hasSuffix("e") && !lower.hasSuffix("le") { count -= 1 }   // silent e
+        return max(1, count)
+    }
+}
+
+/// Lays out words left to right and wraps them like text.
+struct WordFlowLayout: Layout {
+    var spacing: CGFloat = 5
+    var lineSpacing: CGFloat = 2
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, widest: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > 0 && x + s.width > maxW { y += rowH + lineSpacing; x = 0; rowH = 0 }
+            widest = max(widest, x + s.width)
+            x += s.width + spacing
+            rowH = max(rowH, s.height)
+        }
+        return CGSize(width: min(widest, maxW), height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + s.width > bounds.maxX { y += rowH + lineSpacing; x = bounds.minX; rowH = 0 }
+            v.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(s))
+            x += s.width + spacing
+            rowH = max(rowH, s.height)
+        }
     }
 }
 
@@ -154,25 +240,45 @@ private struct LyricRow: View {
     enum RowState { case past, current, upcoming }
     @Environment(\.appTheme) private var theme
     let line: LyricLine
-    let chordNames: [String]
+    let sheet: ChordSheetLine
     let state: RowState
     let synced: Bool
 
+    private var fontSize: CGFloat { state == .current ? 19 : 15 }
+    private var chordColor: Color {
+        state == .current ? theme.accent2Color : theme.accentColor.opacity(state == .past ? 0.5 : 0.85)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if !chordNames.isEmpty {
-                HStack(spacing: 10) {
-                    ForEach(Array(chordNames.enumerated()), id: \.offset) { _, name in
-                        Text(name)
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(state == .current ? theme.accent2Color : theme.accentColor.opacity(state == .past ? 0.5 : 0.85))
+        Group {
+            if sheet.words.isEmpty {
+                // instrumental line: just the chords
+                VStack(alignment: .leading, spacing: 3) {
+                    if !sheet.after.isEmpty { chordText(sheet.after.joined(separator: "  ")) }
+                    wordText("♪")
+                }
+            } else {
+                WordFlowLayout(spacing: fontSize * 0.3, lineSpacing: 4) {
+                    ForEach(Array(sheet.words.enumerated()), id: \.offset) { _, w in
+                        VStack(alignment: .leading, spacing: 1) {
+                            if sheet.hasChords {
+                                // keep the chord row even for words without a chord so all words line up
+                                chordText(w.chords.isEmpty ? " " : w.chords.joined(separator: " "))
+                            }
+                            wordText(w.text)
+                        }
+                    }
+                    if !sheet.after.isEmpty {
+                        VStack(alignment: .leading, spacing: 1) {
+                            chordText(sheet.after.joined(separator: "  "))
+                            Text("(instr.)")
+                                .font(.system(size: fontSize * 0.7, weight: .medium, design: .rounded))
+                                .foregroundStyle(theme.subtextColor.opacity(0.6))
+                        }
+                        .help("Chords played after the sung part of this line")
                     }
                 }
             }
-            Text(line.text.isEmpty ? "♪" : line.text)
-                .font(.system(size: state == .current ? 19 : 15, weight: state == .current ? .bold : .medium, design: .rounded))
-                .foregroundStyle(color)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 10)
@@ -183,6 +289,20 @@ private struct LyricRow: View {
         )
         .contentShape(Rectangle())
         .animation(.easeOut(duration: 0.2), value: state)
+    }
+
+    private func chordText(_ s: String) -> some View {
+        Text(s)
+            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+            .foregroundStyle(chordColor)
+            .fixedSize()
+    }
+
+    private func wordText(_ s: String) -> some View {
+        Text(s)
+            .font(.system(size: fontSize, weight: state == .current ? .bold : .medium, design: .rounded))
+            .foregroundStyle(color)
+            .fixedSize()
     }
 
     private var color: Color {
