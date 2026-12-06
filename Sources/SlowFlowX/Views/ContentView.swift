@@ -15,12 +15,9 @@ struct ContentView: View {
             DetailView()
         }
         .background(theme.background)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                ThemeMenu()
-            }
-        }
-        .toolbarBackground(theme.background, for: .windowToolbar)
+        // No toolbar: the theme is chosen in the Theme menu and the sidebar is toggled from
+        // View › Show/Hide Sidebar (⌃⌘S), so the window has no empty strip at the top.
+        .toolbar(removing: .sidebarToggle)
         .sheet(isPresented: $model.showDemucsInstaller) {
             InstallDemucsSheet()
         }
@@ -28,29 +25,6 @@ struct ContentView: View {
             Alert(title: Text(a.title), message: Text(a.message), dismissButton: .default(Text("OK")))
         }
         .onAppear { KeyMonitor.shared.install(model: model) }
-    }
-}
-
-struct ThemeMenu: View {
-    @Environment(ThemeStore.self) private var themes
-
-    var body: some View {
-        Menu {
-            ForEach(AppTheme.all) { t in
-                Button {
-                    themes.select(t)
-                } label: {
-                    if t.id == themes.current.id {
-                        Label(t.name, systemImage: "checkmark")
-                    } else {
-                        Text(t.name)
-                    }
-                }
-            }
-        } label: {
-            Label("Theme", systemImage: "paintpalette")
-        }
-        .help("Change theme")
     }
 }
 

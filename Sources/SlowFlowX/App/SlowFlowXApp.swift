@@ -28,8 +28,9 @@ struct SlowFlowXApp: App {
                 .preferredColorScheme(themes.current.isDark ? .dark : .light)
                 .frame(minWidth: 1120, minHeight: 740)
         }
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowStyle(.hiddenTitleBar)
         .commands {
+            SidebarCommands()
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .saveItem) {
                 Button("Export WAV…") { model.showExportSheet = true }
