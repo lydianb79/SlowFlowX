@@ -84,7 +84,20 @@ struct MelodyPanel: View {
                 RhythmToolbar(song: song, track: track, style: style, windowSeconds: $windowSeconds)
             }
 
-            if let status = model.melodyStatus[key] {
+            if model.pendingTranscriptions[song.id]?.contains(source) == true {
+                Spacer()
+                VStack(spacing: 10) {
+                    ProgressView(value: model.stemStatus[song.id]?.progress ?? 0).frame(width: 260)
+                    Text("Separating stems first · \(model.stemStatus[song.id]?.stage ?? "starting")")
+                        .font(.system(size: 12))
+                        .foregroundStyle(theme.subtextColor)
+                    Text("Parts are transcribed from the isolated instrument, never from the full mix.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.subtextColor.opacity(0.7))
+                }
+                .frame(maxWidth: .infinity)
+                Spacer()
+            } else if let status = model.melodyStatus[key] {
                 Spacer()
                 VStack(spacing: 10) {
                     ProgressView(value: status.progress).frame(width: 260)
@@ -219,7 +232,8 @@ struct MelodyPanel: View {
     /// Transcribe automatically the first time a part is shown.
     private func autoTranscribe() {
         let key = AppModel.melodyKey(song.id, source)
-        if song.melodies?[source.rawValue] == nil && model.melodyStatus[key] == nil {
+        if song.melodies?[source.rawValue] == nil && model.melodyStatus[key] == nil
+            && model.pendingTranscriptions[song.id]?.contains(source) != true {
             model.analyzeMelody(song.id, source: source)
         }
     }

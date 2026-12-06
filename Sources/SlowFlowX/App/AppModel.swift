@@ -51,6 +51,8 @@ final class AppModel {
     var showExportSheet = false
     /// Progress of melody transcriptions, keyed by "songID|source".
     var melodyStatus: [String: AnalysisStatus] = [:]
+    /// Parts waiting for stem separation before they are transcribed.
+    var pendingTranscriptions: [String: Set<MelodySource>] = [:]
     /// Part whose transcription is playing along with the song (selected song only).
     var guideSource: MelodySource?
     var guideRendering = false
@@ -210,10 +212,14 @@ final class AppModel {
         }
         let harmony = [StemKind.guitar, .piano, .other].compactMap(stem)
         let bass = stem(.bass)
+        // Align chords to the song's beat grid when one is known (set by hand or from the drums).
+        let grid: (bpm: Double, offset: Double)? = song.analysis.flatMap { a in
+            a.beatOffset.map { (a.bpm, $0) }
+        }
         Task {
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try ChordAnalyzer().analyze(url: url, harmonyURLs: harmony, bassURL: bass) { stage, p in
+                    try ChordAnalyzer().analyze(url: url, harmonyURLs: harmony, bassURL: bass, beatGrid: grid) { stage, p in
                         Task { @MainActor in
                             if self.analysisStatus[id] != nil {
                                 self.analysisStatus[id] = AnalysisStatus(stage: stage, progress: p)
@@ -306,6 +312,13 @@ final class AppModel {
     func analyzeMelody(_ id: String, source: MelodySource) {
         let key = Self.melodyKey(id, source)
         guard let song = songs.first(where: { $0.id == id }), melodyStatus[key] == nil else { return }
+        // Parts are only transcribed from isolated stems: from the full mix every other instrument
+        // ends up in the part (bass notes in the vocal line, rhythm chords in the lead).
+        if song.stems == nil {
+            pendingTranscriptions[id, default: []].insert(source)
+            separateStems(id, engine: tools.demucsReady ? .demucs : .builtin)
+            return
+        }
         melodyStatus[key] = AnalysisStatus(stage: "Preparing", progress: 0)
         // Transcribe from the isolated stem when one exists (much more accurate than the full mix).
         let stemKind = song.stems?.bestStem(for: source)
@@ -576,6 +589,9 @@ final class AppModel {
                 update(id) { $0.stems = set }
                 retempoFromDrums(id)
                 analyze(id)          // chords again, now from the instrument and bass stems
+                for source in pendingTranscriptions.removeValue(forKey: id) ?? [] {
+                    analyzeMelody(id, source: source)
+                }
                 estimateLyricsTiming(id, force: true)   // vocals stem gives much better timing
                 if selectedID == id, playStems, let s = songs.first(where: { $0.id == id }) { loadStemsIntoPlayer(s) }
             } catch is CancellationError {
@@ -592,6 +608,9 @@ final class AppModel {
                 }
             }
             stemStatus[id] = nil
+            if song.stems == nil && songs.first(where: { $0.id == id })?.stems == nil {
+                pendingTranscriptions[id] = nil      // separation failed or was cancelled
+            }
             stemTasks[id] = nil
         }
         stemTasks[id] = task

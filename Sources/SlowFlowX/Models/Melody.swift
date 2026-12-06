@@ -107,7 +107,7 @@ struct MelodyTrack: Codable, Hashable {
     var tuningUserSet: Bool? = nil
     /// "basic-pitch" (neural, polyphonic) or nil (classic single-pitch tracker).
     var engine: String? = nil
-    static let currentVersion = 5
+    static let currentVersion = 6
     var isOutdated: Bool { (version ?? 0) < Self.currentVersion }
     var usesNeuralModel: Bool { engine == "basic-pitch" }
 
@@ -336,7 +336,10 @@ struct Tuning: Hashable, Identifiable {
         guard pitches.count >= 8 else { return bass ? Self.bass : Self.guitar }
         // ignore the odd stray note: 1st percentile, but at least 3 notes at/below it
         let low = pitches[min(pitches.count - 1, max(2, pitches.count / 100))]
-        let options = Self.presets(bass: bass)
+        // Only ordinary instruments are guessed (6-string guitar, 4/5-string bass): a few very low
+        // notes are far more often bleed from another instrument than an extended-range guitar.
+        // 7- and 8-string tunings stay available in the menu.
+        let options = Self.presets(bass: bass).filter { bass || $0.stringCount == 6 }
         let standard = options[0]
         if low >= standard.lowest { return standard }
 

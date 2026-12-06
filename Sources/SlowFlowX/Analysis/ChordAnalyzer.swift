@@ -29,7 +29,8 @@ final class ChordAnalyzer {
     ///     chords are read from them instead of the full mix, so vocals and drums don't blur them.
     ///   - bassURL: the bass stem. The bass note decides the chord root (C♯m vs E share two notes;
     ///     the bass tells them apart). Without it, the low end of the mix is used.
-    func analyze(url: URL, harmonyURLs: [URL] = [], bassURL: URL? = nil,
+    ///   - beatGrid: tempo and first-beat time to align chords to (e.g. set by the user); estimated if nil.
+    func analyze(url: URL, harmonyURLs: [URL] = [], bassURL: URL? = nil, beatGrid: (bpm: Double, offset: Double)? = nil,
                  progress: @escaping (String, Double) -> Void) throws -> SongAnalysis {
         progress("Decoding audio", 0.02)
         let samples = try AudioLoader.loadMono(url: url, sampleRate: sampleRate)
@@ -41,7 +42,11 @@ final class ChordAnalyzer {
         let peaks = Self.peaks(samples, count: 2400)
 
         progress("Estimating tempo", 0.10)
-        let bpm = Self.estimateTempo(samples, sampleRate: sampleRate)
+        let onsets = OnsetDetector.detect(samples, sampleRate: sampleRate, lowHz: 40, highHz: 8000)
+        let bpm = Self.tempo(fromFlux: onsets.flux, frameRate: onsets.frameRate)
+        // Beat grid the chords are aligned to.
+        let gridBPM = beatGrid?.bpm ?? bpm
+        let gridOffset = beatGrid?.offset ?? OnsetDetector.beatOffset(onsets, bpm: bpm)
 
         // Harmony source: the instrument stems mixed together, or the full mix.
         var harmony = samples
@@ -141,34 +146,81 @@ final class ChordAnalyzer {
         }
 
         progress("Decoding chord sequence", 0.86)
-        let medianEnergy = Self.median(energy)
         let frameDur = Double(hop) / sampleRate
         let offset = Double(fftSize) / 2 / sampleRate
 
+        // Beat-synchronous decoding: chords change on beats, as they do in music. Frame scores are
+        // averaged per beat; without a usable tempo the frames are decoded directly.
+        let beatDur = gridBPM >= 40 && gridBPM <= 240 ? 60 / gridBPM : 0
+        let frameTime = { (f: Int) -> Double in Double(f) * frameDur + offset }
+        var unitStart: [Double] = []            // start time of each beat (or frame)
+        var unitScores: [Float] = []            // combined scores per unit
+        var unitRaw: [Float] = []               // template scores per unit (for confidence)
+        var unitEnergy: [Float] = []
+        if beatDur > 0 {
+            let gridStart = gridOffset - (gridOffset / beatDur).rounded(.up) * beatDur   // first beat ≤ 0
+            let units = Int(((duration - gridStart) / beatDur).rounded(.up))
+            var sum = [Float](repeating: 0, count: units * tCount)
+            var raw = [Float](repeating: 0, count: units * tCount)
+            var en = [Float](repeating: 0, count: units)
+            var count = [Int](repeating: 0, count: units)
+            for f in 0..<frames {
+                let u = min(units - 1, max(0, Int((frameTime(f) - gridStart) / beatDur)))
+                count[u] += 1
+                en[u] += energy[f]
+                for t in 0..<tCount {
+                    sum[u * tCount + t] += combined[f * tCount + t]
+                    raw[u * tCount + t] += scores[f * tCount + t]
+                }
+            }
+            for u in 0..<units where count[u] > 0 {
+                let c = Float(count[u])
+                for t in 0..<tCount { sum[u * tCount + t] /= c; raw[u * tCount + t] /= c }
+                en[u] /= c
+            }
+            // drop empty beats (start/end of the file)
+            for u in 0..<units where count[u] > 0 {
+                unitStart.append(gridStart + Double(u) * beatDur)
+                unitScores += sum[(u * tCount)..<((u + 1) * tCount)]
+                unitRaw += raw[(u * tCount)..<((u + 1) * tCount)]
+                unitEnergy.append(en[u])
+            }
+        } else {
+            for f in 0..<frames { unitStart.append(f == 0 ? 0 : frameTime(f)) }
+            unitScores = combined
+            unitRaw = scores
+            unitEnergy = energy
+        }
+        let units = unitStart.count
+        // Chance of keeping the chord from one unit to the next.
+        let stay: Float = beatDur > 0 ? 0.78 : 0.94
+
         func decode(bias: [Float]) -> [ChordSegment] {
-            let path = Self.viterbi(scores: combined, frames: frames, templateCount: tCount,
-                                    qualityOf: qualityOf, bias: bias, energy: energy, medianEnergy: medianEnergy)
+            let path = Self.viterbi(scores: unitScores, frames: units, templateCount: tCount,
+                                    qualityOf: qualityOf, bias: bias, stay: stay,
+                                    energy: unitEnergy, medianEnergy: Self.median(unitEnergy))
             var segments: [ChordSegment] = []
             var runStart = 0
-            for f in 1...frames {
-                if f == frames || path[f] != path[runStart] {
+            for u in 1...units {
+                if u == units || path[u] != path[runStart] {
                     let s = path[runStart]
                     var conf: Float = 0
                     if s < tCount {
-                        for k in runStart..<f { conf += scores[k * tCount + s] }
-                        conf /= Float(f - runStart)
+                        for k in runStart..<u { conf += unitRaw[k * tCount + s] }
+                        conf /= Float(u - runStart)
                     }
-                    let start = runStart == 0 ? 0 : Double(runStart) * frameDur + offset
-                    let end = f == frames ? duration : Double(f) * frameDur + offset
+                    let start = max(0, unitStart[runStart])
+                    let end = u == units ? duration : unitStart[u]
                     segments.append(ChordSegment(
                         start: start, end: end,
                         root: s < tCount ? rootOf[s] : -1,
                         quality: s < tCount ? qualityOf[s] : .none,
                         confidence: conf))
-                    runStart = f
+                    runStart = u
                 }
             }
-            return Self.cleanUp(segments, minDuration: 0.45)
+            // A chord lasting a single beat is almost always a detection blip.
+            return Self.cleanUp(segments, minDuration: beatDur > 0 ? beatDur * 1.5 : 0.45)
         }
 
         // Pass 1 without assumptions, to find the key.
@@ -318,12 +370,12 @@ final class ChordAnalyzer {
     // MARK: - Viterbi
 
     private static func viterbi(scores: [Float], frames: Int, templateCount: Int, qualityOf: [ChordQuality],
-                                bias: [Float], energy: [Float], medianEnergy: Float) -> [Int] {
+                                bias: [Float], stay: Float, energy: [Float], medianEnergy: Float) -> [Int] {
         let S = templateCount + 1                    // last state = "no chord"
         let noChord = templateCount
         let beta: Float = 18
-        let logStay: Float = log(0.94)
-        let logSwitch: Float = log(0.06 / Float(S - 1))
+        let logStay: Float = log(stay)
+        let logSwitch: Float = log((1 - stay) / Float(S - 1))
         // Chord charts mostly use plain triads: a 7th has to be clearly heard to be named.
         let factor: [Float] = qualityOf.enumerated().map { i, q in
             ((q == .dominant7 || q == .minor7) ? 0.94 : 1.0) * bias[i]

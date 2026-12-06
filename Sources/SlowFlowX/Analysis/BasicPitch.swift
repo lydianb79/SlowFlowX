@@ -324,10 +324,10 @@ extension BasicPitch.Options {
             o.minFrequency = 80; o.maxFrequency = 1200
             o.minNoteLengthMs = 100
         case .lead:
-            o.minFrequency = 58; o.maxFrequency = 1600
+            o.minFrequency = 72; o.maxFrequency = 1600    // ≥ D2: anything lower is bass bleed
             o.minNoteLengthMs = 58          // fast runs: 16ths at 200 BPM are 75 ms
         case .rhythm:
-            o.minFrequency = 44; o.maxFrequency = 1100
+            o.minFrequency = 60; o.maxFrequency = 1100    // ≥ B1 (Drop B); lower is the bass
             o.minNoteLengthMs = 58
         case .bass:
             o.minFrequency = 29; o.maxFrequency = 420
@@ -384,8 +384,7 @@ enum NoteCleanup {
         guard !raw.isEmpty else { return [] }
         let maxPoly: Int
         switch source {
-        case .vocal, .bass: maxPoly = 1
-        case .lead: maxPoly = 2
+        case .vocal, .bass, .lead: maxPoly = 1
         case .rhythm: maxPoly = 6
         }
 
@@ -432,8 +431,16 @@ enum NoteCleanup {
         }
         notes = []
         for var g in groups {
+            // Lead guitar: strummed chords (three or more notes struck together) belong to the
+            // rhythm guitar on the same stem; the lead is the single-note line on top.
+            if source == .lead && g.count >= 3 { continue }
             if g.count > maxPoly {
-                if source == .bass {
+                if source == .lead {
+                    // the top voice, unless it is much weaker than the rest (an overtone)
+                    let strongest = g.map(\.amplitude).max() ?? 0
+                    let top = g.filter { $0.amplitude >= 0.5 * strongest }.max { $0.midi < $1.midi }
+                    g = top.map { [$0] } ?? [g[0]]
+                } else if source == .bass {
                     // the fundamental of a bass note is the lowest strong pitch
                     let strongest = g.map(\.amplitude).max() ?? 0
                     let low = g.filter { $0.amplitude >= 0.6 * strongest }.min { $0.midi < $1.midi }
@@ -451,8 +458,12 @@ enum NoteCleanup {
             for n in notes {
                 if var last = out.last, n.start < last.end {
                     if n.start - last.start < 0.06 {
-                        // practically simultaneous: keep the stronger one
-                        if n.amplitude > last.amplitude { out[out.count - 1] = n }
+                        // practically simultaneous: keep the stronger one (lead: the higher one
+                        // unless it is much weaker)
+                        let better = source == .lead
+                            ? (n.midi > last.midi ? n.amplitude >= 0.5 * last.amplitude : n.amplitude > 2 * last.amplitude)
+                            : n.amplitude > last.amplitude
+                        if better { out[out.count - 1] = n }
                         continue
                     }
                     last.end = n.start
