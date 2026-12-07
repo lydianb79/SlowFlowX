@@ -49,6 +49,7 @@ final class AppModel {
     /// High-resolution waveform peaks (100 per second) for the zoomable waveform, computed on demand.
     var detailPeaks: [String: [Float]] = [:]
     var showExportSheet = false
+    var showChordChartSheet = false
     /// Progress of melody transcriptions, keyed by "songID|source".
     var melodyStatus: [String: AnalysisStatus] = [:]
     /// Parts waiting for stem separation before they are transcribed.
@@ -216,10 +217,11 @@ final class AppModel {
         let grid: (bpm: Double, offset: Double)? = song.analysis.flatMap { a in
             a.beatOffset.map { (a.bpm, $0) }
         }
+        let chart = song.chordChart
         Task {
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try ChordAnalyzer().analyze(url: url, harmonyURLs: harmony, bassURL: bass, beatGrid: grid) { stage, p in
+                    try ChordAnalyzer().analyze(url: url, harmonyURLs: harmony, bassURL: bass, beatGrid: grid, chart: chart) { stage, p in
                         Task { @MainActor in
                             if self.analysisStatus[id] != nil {
                                 self.analysisStatus[id] = AnalysisStatus(stage: stage, progress: p)
@@ -238,7 +240,17 @@ final class AppModel {
                         a.analyzedAt = result.analyzedAt
                         a.chordsFromStems = result.chordsFromStems
                         if a.peaks.isEmpty { a.peaks = result.peaks }
+                        // Bar lines: the analysis finds beat 1, unless the player placed it by hand.
+                        if a.tempoLocked != true || a.beatOffset == nil { a.beatOffset = result.beatOffset }
+                        a.chordsFromChart = result.chordsFromChart
+                        a.chartShift = result.chartShift
+                        a.sections = result.sections
+                        a.refreshSections()
                         s.analysis = a
+                        if let g = a.grid, var m = s.melodies {
+                            for k in Array(m.keys) { m[k]?.bpm = g.bpm; m[k]?.beatOffset = g.offset }
+                            s.melodies = m
+                        }
                     } else {
                         s.analysis = result
                     }
@@ -349,6 +361,8 @@ final class AppModel {
                     track.tuningUserSet = true
                 }
                 update(id) { song in
+                    // One beat grid for the whole song: the part takes the song's bar lines.
+                    if let g = song.analysis?.grid { track.bpm = g.bpm; track.beatOffset = g.offset }
                     var m = song.melodies ?? [:]
                     m[source.rawValue] = track
                     song.melodies = m
@@ -462,6 +476,18 @@ final class AppModel {
         setSongTempo(id, bpm: bpm, offset: nil)
     }
 
+    /// Paste a chord chart: chords are re-read with the chart's chords placed on the audio.
+    func setChordChart(_ id: String, text: String) {
+        let chart = ChordChart.parse(text)
+        update(id) { $0.chordChart = chart.isEmpty ? nil : chart }
+        analyze(id)
+    }
+
+    func removeChordChart(_ id: String) {
+        update(id) { $0.chordChart = nil }
+        analyze(id)
+    }
+
     func setSongTempo(_ id: String, bpm: Double, offset: Double?, userSet: Bool = true) {
         let clamped = min(max(bpm, 40), 240)
         update(id) { song in
@@ -469,6 +495,7 @@ final class AppModel {
                 a.bpm = clamped
                 if userSet { a.tempoLocked = true }
                 a.beatOffset = offset ?? a.beatOffset
+                a.refreshSections()
                 song.analysis = a
             }
             guard var m = song.melodies else { return }
@@ -487,9 +514,10 @@ final class AppModel {
         guard let song = songs.first(where: { $0.id == id }) else { return }
         let bpm = song.melodies?[source.rawValue]?.grid(fallbackBPM: song.analysis?.bpm ?? 0).bpm
             ?? song.analysis?.bpm ?? 120
-        let beat = 60 / bpm
-        var off = time.truncatingRemainder(dividingBy: beat)
-        if off < 0 { off += beat }
+        // `time` is beat 1: bar lines (not only beats) move there.
+        let bar = 60 / bpm * Double(SongStructure.beatsPerBar)
+        var off = time.truncatingRemainder(dividingBy: bar)
+        if off < 0 { off += bar }
         setSongTempo(id, bpm: bpm, offset: off)
     }
 
@@ -525,7 +553,13 @@ final class AppModel {
         }
         var phase = atan2(sy, sx) / (2 * .pi) * b
         if phase < 0 { phase += b }
-        setSongTempo(id, bpm: bpm, offset: phase)
+        // The first tap is beat 1 of a bar.
+        let first = tapTimes[0]
+        let downbeat = phase + ((first - phase) / b).rounded() * b
+        let bar = b * Double(SongStructure.beatsPerBar)
+        var off = downbeat.truncatingRemainder(dividingBy: bar)
+        if off < 0 { off += bar }
+        setSongTempo(id, bpm: bpm, offset: off)
     }
 
     func copyASCIITab(_ id: String, source: MelodySource) {
@@ -648,12 +682,8 @@ final class AppModel {
               let drums = song.stems?.url(.drums, songID: id),
               FileManager.default.fileExists(atPath: drums.path) else { return }
         Task {
-            let result = await Task.detached(priority: .utility) { () -> (Double, Double)? in
-                guard let x = try? AudioLoader.loadMono(url: drums, sampleRate: 22_050) else { return nil }
-                let det = OnsetDetector.detect(x, sampleRate: 22_050, lowHz: 40, highHz: 10_000)
-                let bpm = ChordAnalyzer.tempo(fromFlux: det.flux, frameRate: det.frameRate)
-                guard bpm > 30 else { return nil }
-                return (bpm, OnsetDetector.beatOffset(det, bpm: bpm))
+            let result = await Task.detached(priority: .utility) {
+                ChordAnalyzer.beatGrid(fromDrums: drums)
             }.value
             if let r = result { setSongTempo(id, bpm: r.0, offset: r.1, userSet: force) }
         }

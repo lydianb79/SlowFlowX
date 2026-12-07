@@ -328,30 +328,50 @@ struct Tuning: Hashable, Identifiable {
         return (guitarPresets + bassPresets).first { $0.id == id }
     }
 
-    /// Picks the tuning a part was most likely played in from its lowest notes: the highest-pitched
-    /// tuning that still reaches them, preferring drop tunings when the low string is used
-    /// together with the string above it a fifth higher (power chords on one finger).
+    /// Picks the tuning a part was most likely played in, the way a player would judge it:
+    /// idiomatic parts ring open strings all the time (Am shapes in E♭ tuning hit the open E♭, A♭
+    /// and D♭ strings), so each tuning is scored by how often the part lands exactly on its open
+    /// strings. Notes below a tuning's lowest string count against it (a few stray notes can't
+    /// force a drop tuning any more), so does tuning lower than the part ever goes, and standard
+    /// tuning is preferred unless another tuning fits clearly better. Only ordinary instruments are
+    /// guessed (6-string guitar, 4/5-string bass); 7/8-string tunings stay in the menu.
     static func suggest(for notes: [MelodyNote], bass: Bool) -> Tuning {
-        let pitches = notes.filter { $0.confidence > 0.25 && $0.duration > 0.06 }.map(\.midi).sorted()
-        guard pitches.count >= 8 else { return bass ? Self.bass : Self.guitar }
-        // ignore the odd stray note: 1st percentile, but at least 3 notes at/below it
-        let low = pitches[min(pitches.count - 1, max(2, pitches.count / 100))]
-        // Only ordinary instruments are guessed (6-string guitar, 4/5-string bass): a few very low
-        // notes are far more often bleed from another instrument than an extended-range guitar.
-        // 7- and 8-string tunings stay available in the menu.
+        var usable = notes.filter { $0.confidence > 0.25 && $0.duration > 0.06 }
+        // Transcription often adds a ghost an octave below a real note; it says nothing about
+        // the tuning, so notes with a stronger note an octave above at the same time are skipped.
+        usable = usable.filter { n in
+            !usable.contains { m in
+                m.midi == n.midi + 12 && n.confidence < 0.8 * m.confidence &&
+                    min(m.end, n.end) - max(m.start, n.start) > 0.5 * n.duration
+            }
+        }
         let options = Self.presets(bass: bass).filter { bass || $0.stringCount == 6 }
         let standard = options[0]
-        if low >= standard.lowest { return standard }
+        guard usable.count >= 12 else { return standard }
+        let sortedPitches = usable.map(\.midi).sorted()
+        let partLow = sortedPitches[sortedPitches.count / 50]          // 2nd percentile
 
-        let reaching = options.filter { $0.lowest <= low }
-        guard !reaching.isEmpty else { return options.min { $0.lowest < $1.lowest } ?? standard }
-        let best = reaching.max { a, b in
-            if a.lowest != b.lowest { return a.lowest < b.lowest }
-            // same low note: fewer strings first, then the drop tuning (most common in rock/metal)
-            if a.stringCount != b.stringCount { return a.stringCount > b.stringCount }
-            return !a.name.hasPrefix("Drop") && b.name.hasPrefix("Drop")
+        var best = standard, bestScore = -Double.infinity
+        for t in options {
+            let open = Set(t.openNotes)
+            var onOpen = 0, below = 0
+            for n in usable {
+                if open.contains(n.midi) { onOpen += 1 }
+                if n.midi < t.lowest { below += 1 }
+            }
+            let total = Double(usable.count)
+            var score = Double(onOpen) / total - 4 * Double(below) / total
+            score -= 0.03 * Double(max(0, partLow - t.lowest - 2))     // tuned lower than needed
+            // How common the tuning is: standard unless another fits clearly better; E♭ and Drop D
+            // are everyday rock tunings, the lower ones need stronger evidence.
+            switch t.id {
+            case standard.id: break
+            case "eb", "dropd", "bass-eb", "bass-dropd": score -= 0.12
+            default: score -= 0.25
+            }
+            if score > bestScore { bestScore = score; best = t }
         }
-        return best ?? standard
+        return best
     }
 }
 

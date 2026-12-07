@@ -1,0 +1,32 @@
+# SlowFlowX evaluation – current
+
+Generated 2026-12-06T21:26:49Z on 10 cases.
+
+| Case | Chords mix | Chords stems | Changes/min (truth) | Key | Tempo | Beat F | Bass F | Lead F (P/R) | Rhythm F | Vocal F | Tuning guess (truth) | Tab lead / rhythm | Unplayable |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Ab_major_flat_key | 98% | 98% | 26 (26) | ✅ A♭ major | ✅ 109.9 | 1.00 | 79% | 44% (53%/38%) | 64% | 97% | eb (std) | 62% / 100% | 0 |
+| B_minor_slow | 99% | 99% | 17 (17) | ✅ B minor | ✅ 72.0 | 1.00 | 74% | 48% (49%/47%) | 69% | 97% | std (std) | 10% / 100% | 0 |
+| C_major_pop | 100% | 100% | 23 (23) | ✅ C major | ✅ 100.0 | 1.00 | 71% | 52% (56%/48%) | 72% | 97% | std (std) | 20% / 100% | 0 |
+| D_major_dropD_riff | 100% | 100% | 26 (33) | ❌ G major | ✅ 140.0 | 0.98 | 89% | 44% (58%/36%) | 65% | 97% | dropd (dropd) | 100% / 75% | 0 |
+| E_major_I_V_vi_IV | 97% | 100% | 28 (28) | ✅ E major | ✅ 119.0 | 0.99 | 85% | 39% (56%/30%) | 65% | 97% | std (std) | 9% / 94% | 0 |
+| E_major_no_bass_verse | 84% | 100% | 28 (28) | ✅ E major | ✅ 119.0 | 0.99 | 72% | 44% (54%/37%) | 67% | 97% | std (std) | 12% / 94% | 0 |
+| E_minor_fast_rock | 75% | 100% | 30 (38) | ✅ E minor | ✅ 160.0 | 0.98 | 98% | 34% (39%/30%) | 79% | 97% | std (std) | 13% / 100% | 0 |
+| F_major_detuned_-30c | 100% | 100% | 22 (22) | ✅ F major | ✅ 96.0 | 1.00 | 82% | 71% (65%/77%) | 75% | 97% | std (std) | 43% / 100% | 0 |
+| G_major_two_beat_changes | 68% | 94% | 38 (46) | ✅ G major | ✅ 128.0 | 0.98 | 81% | 39% (41%/36%) | 67% | 98% | std (std) | 72% / 100% | 0 |
+| Gsharp_minor_Eb_shapes | 98% | 98% | 29 (29) | ✅ G♯ minor | ✅ 124.0 | 0.99 | 85% | 52% (62%/45%) | 71% | 97% | eb (eb) | 4% / 100% | 0 |
+
+## Averages
+
+| Metric | Value |
+|---|---|
+| Chords, full mix | 92% |
+| Chords, with stems | 99% |
+| Key correct | 9/10 |
+| Tempo correct (±4%) | 10/10 |
+| Beat F | 0.99 |
+| Notes F – bass | 82% |
+| Notes F – lead | 47% |
+| Notes F – rhythm | 69% |
+| Notes F – vocal | 97% |
+| Tuning guess correct (rhythm) | 9/10 |
+| Tab agreement lead / rhythm | 34% / 96% |

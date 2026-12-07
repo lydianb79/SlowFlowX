@@ -26,7 +26,7 @@ struct SongWorkspace: View {
     private let spacing: CGFloat = 10
     /// Everything above the lower panel except the waveform itself
     /// (header, waveform card chrome, stems bar, spacing and padding).
-    private let fixedTop: CGFloat = 270
+    private let fixedTop: CGFloat = 288
     /// The chords/lyrics or tab panel gets at least this much before the waveform grows.
     private let preferredLower: CGFloat = 380
 
@@ -73,6 +73,9 @@ struct SongWorkspace: View {
         }
         .sheet(isPresented: Binding(get: { model.showExportSheet }, set: { model.showExportSheet = $0 })) {
             ExportSheet(song: song)
+        }
+        .sheet(isPresented: Binding(get: { model.showChordChartSheet }, set: { model.showChordChartSheet = $0 })) {
+            ChordChartSheet(song: song)
         }
     }
 }
@@ -349,6 +352,16 @@ private struct WaveformPanel: View {
             .frame(height: waveHeight + 14)
 
             if let analysis = song.analysis {
+                if let sections = analysis.sections, !sections.isEmpty {
+                    SectionLane(sections: sections,
+                                viewStart: viewport.start * duration, viewEnd: viewport.end * duration,
+                                current: analysis.section(at: player.currentTime)) { sec in
+                        // Clicking a part makes it the practice loop.
+                        player.setLoop(start: sec.start, end: sec.end)
+                        player.seek(to: sec.start)
+                    }
+                    .frame(height: 15)
+                }
                 ChordLane(chords: analysis.chords,
                           viewStart: viewport.start * duration, viewEnd: viewport.end * duration,
                           currentIndex: analysis.chordIndex(at: player.currentTime),
@@ -499,6 +512,47 @@ private struct TimeRuler: View {
                          at: CGPoint(x: x + 3, y: size.height / 2 - 1), anchor: .leading)
                 t += step
             }
+        }
+    }
+}
+
+/// Song parts (Intro, A, B, …) above the chords; click one to loop it.
+private struct SectionLane: View {
+    @Environment(\.appTheme) private var theme
+    let sections: [SongSection]
+    let viewStart: Double
+    let viewEnd: Double
+    let current: SongSection?
+    let onTap: (SongSection) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            Canvas { ctx, size in
+                let span = max(viewEnd - viewStart, 0.001)
+                for sec in sections where sec.end > viewStart && sec.start < viewEnd {
+                    let x0 = (sec.start - viewStart) / span * size.width
+                    let w = (sec.end - sec.start) / span * size.width
+                    let rect = CGRect(x: x0 + 0.5, y: 0, width: max(w - 1, 0.5), height: size.height)
+                    let active = sec == current
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: 3),
+                             with: .color(active ? theme.accentColor.opacity(0.35) : theme.elevatedColor))
+                    ctx.stroke(Path(roundedRect: rect, cornerRadius: 3),
+                               with: .color(theme.subtextColor.opacity(0.25)), lineWidth: 0.5)
+                    let text = w > 90 ? "\(sec.label) · bars \(sec.firstBar)–\(sec.firstBar + sec.bars - 1)" : sec.label
+                    if w > 14 {
+                        let visible = rect.intersection(CGRect(origin: .zero, size: size))
+                        ctx.draw(Text(text).font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(active ? theme.textColor : theme.subtextColor),
+                                 at: CGPoint(x: (visible.isNull ? rect : visible).minX + 5, y: rect.midY), anchor: .leading)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { location in
+                let t = viewStart + location.x / geo.size.width * (viewEnd - viewStart)
+                if let sec = sections.last(where: { $0.start <= t }) { onTap(sec) }
+            }
+            .help("Parts of the song with the same chords share a letter. Click a part to loop it.")
         }
     }
 }

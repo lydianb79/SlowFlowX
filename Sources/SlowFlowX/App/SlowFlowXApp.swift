@@ -18,6 +18,11 @@ struct SlowFlowXApp: App {
     @State private var themes = ThemeStore()
     @AppStorage("lowerPane") private var lowerPane = LowerPane.chordsLyrics.rawValue
 
+    init() {
+        // `SlowFlowX --eval <corpus>`: run the analysis evaluation headless and exit.
+        Evaluator.runIfRequested()
+    }
+
     var body: some Scene {
         WindowGroup("SlowFlowX") {
             ContentView()
@@ -47,6 +52,9 @@ struct SlowFlowXApp: App {
             CommandMenu("Song") {
                 Button("Re-analyze Chords") { if let id = model.selectedID { model.analyze(id) } }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
+                    .disabled(model.selectedSong == nil)
+                Button("Paste Chord Chart…") { model.showChordChartSheet = true }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
                     .disabled(model.selectedSong == nil)
                 Button("Refresh Lyrics") { if let id = model.selectedID { model.fetchLyrics(id) } }
                     .disabled(model.selectedSong == nil)

@@ -18,7 +18,17 @@ struct ChordsPanel: View {
                 }
                 if let a = song.analysis {
                     Badge(text: a.keyName(transpose: transpose))
+                    if a.chordsFromChart == true {
+                        let shift = a.chartShift ?? 0
+                        Badge(text: shift == 0 ? "From chart" : "From chart \(shift <= 6 ? "+\(shift)" : "−\(12 - shift)")",
+                              tint: theme.accent2Color)
+                            .help(shift == 0 ? "Chords from your pasted chart, placed on the audio"
+                                  : "Chords from your pasted chart, which is written \(shift <= 6 ? shift : 12 - shift) semitone(s) \(shift <= 6 ? "below" : "above") what sounds (capo or tuning)")
+                    }
                 }
+                Button { model.showChordChartSheet = true } label: { Image(systemName: "doc.text") }
+                    .buttonStyle(GhostButtonStyle(active: song.chordChart != nil))
+                    .help("Paste a chord chart (⇧⌘K)")
                 Picker("Diagram", selection: $styleRaw) {
                     ForEach(ChordDiagramStyle.allCases) { s in
                         Label(s.label, systemImage: s.icon).tag(s.rawValue)

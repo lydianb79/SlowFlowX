@@ -56,11 +56,13 @@ enum ChordNaming {
         chordSpellingSharps = analysis.map { keyUsesSharps(root: $0.keyRoot + transpose, minor: $0.keyIsMinor) }
     }
 
-    static func name(root: Int, quality: ChordQuality, transpose: Int = 0) -> String {
+    static func name(root: Int, quality: ChordQuality, transpose: Int = 0, suffix: String? = nil, bass: Int? = nil) -> String {
         guard root >= 0, quality != .none else { return "N.C." }
         let pc = root + transpose
-        let rootName = chordSpellingSharps.map { spelled(pc, sharps: $0) } ?? noteName(pc)
-        return rootName + quality.suffix
+        func spell(_ p: Int) -> String { chordSpellingSharps.map { spelled(p, sharps: $0) } ?? noteName(p) }
+        var name = spell(pc) + (suffix ?? quality.suffix)
+        if let b = bass, (b - root + 12) % 12 != 0 { name += "/" + spell(b + transpose) }
+        return name
     }
 }
 
@@ -70,13 +72,16 @@ struct ChordSegment: Codable, Hashable, Identifiable {
     var root: Int            // 0...11, -1 = no chord
     var quality: ChordQuality
     var confidence: Float
+    /// Name as written in a pasted chord chart ("sus4", "add9") and slash bass; nil = detected.
+    var suffix: String? = nil
+    var bass: Int? = nil
 
     var id: Double { start }
     var duration: Double { end - start }
     var isChord: Bool { root >= 0 && quality != .none }
 
     func name(transpose: Int = 0) -> String {
-        ChordNaming.name(root: root, quality: quality, transpose: transpose)
+        ChordNaming.name(root: root, quality: quality, transpose: transpose, suffix: suffix, bass: bass)
     }
 
     func pitchClasses(transpose: Int = 0) -> [Int] {
@@ -95,8 +100,14 @@ struct SongAnalysis: Codable, Hashable {
     var usedMetal: Bool
     /// True once the user set the tempo (tap / tempo menu / beat here) – never overwritten automatically.
     var tempoLocked: Bool? = nil
-    /// Time of the first beat (seconds), when known.
+    /// Time of a downbeat (beat 1 of a bar, seconds), when known. Bars in every view count from it.
     var beatOffset: Double? = nil
+    /// Parts of the song (Intro, A, B, …) on whole bars.
+    var sections: [SongSection]? = nil
+    /// Chords come from a pasted chart aligned to the audio; shift = semitones from the
+    /// written shapes to the sounding chords (capo / tuning / chart in another key).
+    var chordsFromChart: Bool? = nil
+    var chartShift: Int? = nil
     /// Chords were read from the separated instrument stems (bass for the root).
     var chordsFromStems: Bool? = nil
 
@@ -114,6 +125,24 @@ struct SongAnalysis: Codable, Hashable {
             if chords[mid].start <= time { lo = mid } else { hi = mid - 1 }
         }
         return chords[lo].start <= time + 0.0001 ? lo : nil
+    }
+
+    /// The beat grid every view uses (bars count from `beatOffset`).
+    var grid: RhythmGrid? {
+        guard bpm > 30, let off = beatOffset else { return nil }
+        return RhythmGrid(bpm: bpm, offset: off)
+    }
+
+    /// Recompute the sections after the chords or the bar lines changed.
+    mutating func refreshSections() {
+        if chordsFromChart == true, sections?.isEmpty == false { return }   // named by the chart
+        guard let off = beatOffset, bpm > 30 else { sections = nil; return }
+        sections = SongStructure.sections(chords: chords, bpm: bpm, downbeat: off,
+                                          duration: chords.last?.end ?? 0)
+    }
+
+    func section(at time: Double) -> SongSection? {
+        sections?.last { $0.start <= time + 0.001 && time < $0.end }
     }
 
     var uniqueChordCount: Int {
@@ -186,6 +215,8 @@ struct Song: Identifiable, Codable, Hashable {
     var melodies: [String: MelodyTrack]? = nil
     /// Separated stems (vocals, drums, bass, …), if created.
     var stems: StemSet? = nil
+    /// Chord chart pasted by the player; when set, chords are aligned to it.
+    var chordChart: ChordChart? = nil
 
     var audioURL: URL { LibraryPaths.audio.appendingPathComponent(audioFileName) }
     var displayArtist: String { artist ?? uploader ?? "Unknown artist" }

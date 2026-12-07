@@ -31,7 +31,7 @@ final class ChordAnalyzer {
     ///     the bass tells them apart). Without it, the low end of the mix is used.
     ///   - beatGrid: tempo and first-beat time to align chords to (e.g. set by the user); estimated if nil.
     func analyze(url: URL, harmonyURLs: [URL] = [], bassURL: URL? = nil, beatGrid: (bpm: Double, offset: Double)? = nil,
-                 progress: @escaping (String, Double) -> Void) throws -> SongAnalysis {
+                 chart: ChordChart? = nil, progress: @escaping (String, Double) -> Void) throws -> SongAnalysis {
         progress("Decoding audio", 0.02)
         let samples = try AudioLoader.loadMono(url: url, sampleRate: sampleRate)
         guard samples.count > fftSize * 2 else { throw AnalysisError.tooShort }
@@ -43,7 +43,8 @@ final class ChordAnalyzer {
 
         progress("Estimating tempo", 0.10)
         let onsets = OnsetDetector.detect(samples, sampleRate: sampleRate, lowHz: 40, highHz: 8000)
-        let bpm = Self.tempo(fromFlux: onsets.flux, frameRate: onsets.frameRate)
+        let bpm = Self.halvedIfHalfTime(Self.tempo(fromFlux: onsets.flux, frameRate: onsets.frameRate),
+                                        samples: samples, sampleRate: sampleRate)
         // Beat grid the chords are aligned to.
         let gridBPM = beatGrid?.bpm ?? bpm
         let gridOffset = beatGrid?.offset ?? OnsetDetector.beatOffset(onsets, bpm: bpm)
@@ -237,10 +238,53 @@ final class ChordAnalyzer {
         segments = decode(bias: bias)
         key = Self.estimateKey(chords: segments, profile: keyProfile)
 
+        progress("Finding bars and sections", 0.97)
+        let low = OnsetDetector.detect(samples, sampleRate: sampleRate, lowHz: 40, highHz: 150)
+        var downbeat = SongStructure.downbeat(chords: segments, bpm: gridBPM, beatOffset: gridOffset,
+                                              lowFlux: low.flux, lowFrameRate: low.frameRate)
+        // With bars known, the key is checked against the chords that open each phrase.
+        let phrases = SongStructure.phraseStarts(chords: segments, bpm: gridBPM, downbeat: downbeat)
+        let phraseKey = Self.estimateKey(chords: segments, profile: keyProfile, phraseStarts: phrases)
+        if phraseKey != key {
+            key = phraseKey
+            let bias2 = (0..<tCount).map { t -> Float in
+                let probe = ChordSegment(start: 0, end: 1, root: rootOf[t], quality: qualityOf[t], confidence: 1)
+                return Self.isDiatonic(probe, key: key.root, minor: key.minor) ? 1.0 : 0.95
+            }
+            segments = decode(bias: bias2)
+            downbeat = SongStructure.downbeat(chords: segments, bpm: gridBPM, beatOffset: gridOffset,
+                                              lowFlux: low.flux, lowFrameRate: low.frameRate)
+        }
+
+        // A pasted chord chart: its chords, placed where the audio has them.
+        var aligned: ChartAligner.Result?
+        if let chart, !chart.isEmpty, beatDur > 0 {
+            progress("Aligning the chord chart", 0.98)
+            aligned = ChartAligner.align(chart: chart, unitScores: unitScores, unitStart: unitStart,
+                                         unitEnergy: unitEnergy, templateCount: tCount, duration: duration,
+                                         downbeat: downbeat, beat: beatDur)
+            if let a = aligned {
+                segments = a.segments
+                downbeat = SongStructure.downbeat(chords: segments, bpm: gridBPM, beatOffset: gridOffset,
+                                                  lowFlux: low.flux, lowFrameRate: low.frameRate)
+                key = Self.estimateKey(chords: segments, profile: keyProfile,
+                                       phraseStarts: SongStructure.phraseStarts(chords: segments, bpm: gridBPM, downbeat: downbeat))
+            }
+        }
+
         progress("Done", 1)
         var result = SongAnalysis(chords: segments, keyRoot: key.root, keyIsMinor: key.minor,
-                                  bpm: bpm, peaks: peaks, analyzedAt: Date(), usedMetal: usedMetal)
+                                  bpm: gridBPM, peaks: peaks, analyzedAt: Date(), usedMetal: usedMetal)
         result.chordsFromStems = usedStems
+        result.beatOffset = downbeat
+        result.sections = SongStructure.sections(chords: segments, bpm: gridBPM, downbeat: downbeat, duration: duration)
+        if let a = aligned {
+            result.chordsFromChart = true
+            result.chartShift = a.shift
+            let musicEnd = segments.last(where: \.isChord)?.end ?? duration
+            let named = SongStructure.sections(fromChart: a.sections, bpm: gridBPM, downbeat: downbeat, duration: musicEnd)
+            if !named.isEmpty { result.sections = named }
+        }
         return result
     }
 
@@ -458,7 +502,7 @@ final class ChordAnalyzer {
     /// loses for chords that don't belong, and gains for its tonic chord (most of all when the
     /// song starts or ends on it). E, B, C♯m, A and G♯m all belong to E major, while A rules
     /// out B major. The pitch profile only breaks ties (e.g. a major key vs. its relative minor).
-    static func estimateKey(chords: [ChordSegment], profile: [Float]) -> (root: Int, minor: Bool) {
+    static func estimateKey(chords: [ChordSegment], profile: [Float], phraseStarts: [Double] = []) -> (root: Int, minor: Bool) {
         let real = chords.filter(\.isChord)
         let total = real.reduce(0) { $0 + $1.duration }
         guard total > 5 else { return estimateKey(profile) }
@@ -479,8 +523,22 @@ final class ChordAnalyzer {
                 let tonic = c.root == root && isMinor(c.quality) == minor
                 if tonic { score += 0.6 * c.duration }
             }
-            if let first = real.first, first.root == root, isMinor(first.quality) == minor { score += 0.05 * total }
-            if let last = real.last, last.root == root, isMinor(last.quality) == minor { score += 0.1 * total }
+            // Songs nearly always open on the tonic; loops often stop anywhere, so the first
+            // chord counts more than the last.
+            let firstWeight = phraseStarts.isEmpty ? 0.12 : 0.06
+            if let first = real.first, first.root == root, isMinor(first.quality) == minor { score += firstWeight * total }
+            if let last = real.last, last.root == root, isMinor(last.quality) == minor { score += 0.04 * total }
+            // Phrases (4 bars) usually start on the tonic: this separates C major from A minor
+            // when the intro opens on Am, or D (mixolydian riff) from G.
+            if !phraseStarts.isEmpty {
+                var onTonic = 0, counted = 0
+                for t in phraseStarts {
+                    guard let c = real.last(where: { $0.start <= t + 0.15 }), c.end > t else { continue }
+                    counted += 1
+                    if c.root == root && isMinor(c.quality) == minor { onTonic += 1 }
+                }
+                if counted > 0 { score += 0.3 * total * Double(onTonic) / Double(counted) }
+            }
             score += 0.15 * total * Double(profileScores[k])
             if score > best.score { best = (root, minor, score) }
         }
@@ -541,7 +599,45 @@ final class ChordAnalyzer {
 
     static func estimateTempo(_ x: [Float], sampleRate: Double) -> Double {
         let det = OnsetDetector.detect(x, sampleRate: sampleRate, lowHz: 40, highHz: 8000)
-        return tempo(fromFlux: det.flux, frameRate: det.frameRate)
+        return halvedIfHalfTime(tempo(fromFlux: det.flux, frameRate: det.frameRate), samples: x, sampleRate: sampleRate)
+    }
+
+    /// Tempo and first-beat offset from a separated drum stem, the most reliable source.
+    static func beatGrid(fromDrums url: URL) -> (bpm: Double, offset: Double)? {
+        guard let x = try? AudioLoader.loadMono(url: url, sampleRate: 22_050) else { return nil }
+        let det = OnsetDetector.detect(x, sampleRate: 22_050, lowHz: 40, highHz: 10_000)
+        let bpm = halvedIfHalfTime(tempo(fromFlux: det.flux, frameRate: det.frameRate), samples: x, sampleRate: 22_050)
+        guard bpm > 30 else { return nil }
+        return (bpm, OnsetDetector.beatOffset(det, bpm: bpm))
+    }
+
+    /// Slow songs with 8th-note hi-hats or strumming read as double tempo. Kick and snare
+    /// mark the beat: when the low band (kick, snare body) pulses at half the found rate and
+    /// hardly at all at the found rate, the song is half as fast.
+    static func halvedIfHalfTime(_ bpm: Double, samples: [Float], sampleRate: Double) -> Double {
+        guard bpm >= 120 else { return bpm }
+        let low = OnsetDetector.detect(samples, sampleRate: sampleRate, lowHz: 40, highHz: 250)
+        let n = low.flux.count
+        guard n > 600 else { return bpm }
+        let mean = low.flux.reduce(0, +) / Float(n)
+        let f = low.flux.map { max(0, $0 - mean) }
+        func ac(_ lagD: Double) -> Float {
+            // best value within ±2 frames, so a slightly off tempo still finds its peak
+            var best: Float = 0
+            for d in -2...2 {
+                let lag = Int(lagD.rounded()) + d
+                guard lag >= 1, lag < n / 2 else { continue }
+                var s: Float = 0
+                f.withUnsafeBufferPointer { p in
+                    vDSP_dotpr(p.baseAddress!, 1, p.baseAddress! + lag, 1, &s, vDSP_Length(n - lag))
+                }
+                best = max(best, s / Float(n - lag))
+            }
+            return best
+        }
+        let lag = low.frameRate * 60 / bpm
+        let atBeat = ac(lag), atTwo = ac(2 * lag)
+        return atTwo > 0 && atBeat < 0.4 * atTwo ? bpm / 2 : bpm
     }
 
     /// Tempo from a spectral-flux onset envelope: autocorrelation scored over several metrical
@@ -552,7 +648,7 @@ final class ChordAnalyzer {
         guard n > 600 else { return 0 }
         let mean = flux.reduce(0, +) / Float(n)
         let f = flux.map { max(0, $0 - mean) }
-        let maxLag = min(n - 1, Int(fps * 60 / 40 * 4) + 2)   // up to 4 beats at 40 BPM
+        let maxLag = min(n - 1, Int(fps * 16) + 2)   // 4 beats at 15 BPM; long lags refine the tempo
         var ac = [Float](repeating: 0, count: maxLag + 1)
         f.withUnsafeBufferPointer { p in
             guard let base = p.baseAddress else { return }
@@ -578,7 +674,19 @@ final class ChordAnalyzer {
             if v > bestScore { bestScore = v; best = bpm }
             bpm += 0.5
         }
-        return best
+        // Refine: the 0.5 BPM search grid drifts by a beat over a few minutes, so the
+        // estimate is fine-tuned on the autocorrelation peaks of many beats.
+        guard best > 0 else { return best }
+        var refined = best, refinedScore: Float = -.greatestFiniteMagnitude
+        var b = best - 0.5
+        while b <= best + 0.5 {
+            let lag = fps * 60 / b
+            var score: Float = 0
+            for k in 1...16 where Double(k) * lag < Double(maxLag) { score += acAt(Double(k) * lag) }
+            if score > refinedScore { refinedScore = score; refined = b }
+            b += 0.05
+        }
+        return refined
     }
 
     // MARK: - Helpers
