@@ -228,7 +228,10 @@ def make(case, outdir, bars=16):
     lead_pitches = sorted({base - 12 + ((k_root + s) % 12) + 12 * o for s in scale for o in range(0, 3)
                            if 0 <= base - 12 + ((k_root + s) % 12) + 12 * o - base + 12 <= 24})
     idx = len(lead_pitches) // 2
-    hand = 7 if not opt.get('lead_low') else 3
+    # A solo sits in the key's first pentatonic box: index finger on the minor root on the low string.
+    minor_root = k_root if minor else (k_root + 9) % 12
+    box = (minor_root - tuning[0]) % 12 or 12
+    hand = box + 1.5 if not opt.get('lead_low') else 3
     t = offset + 8 * 4 * beat
     while t < offset + total_beats * beat - beat:
         idx = int(np.clip(idx + rng.choice([-2, -1, -1, 1, 1, 2]), 0, len(lead_pitches) - 1))
@@ -304,7 +307,7 @@ def make(case, outdir, bars=16):
     meta = {'name': name, 'keyRoot': NOTE[key.rstrip('m')], 'keyMinor': minor, 'bpm': bpm, 'firstBeat': offset,
             'tuningCents': cents, 'guitarTuning': tun, 'duration': dur,
             'leadFrom': offset + 32 * beat,
-            'form': ' '.join(f'{l}{n}' for l, _, n in form) if form else '', 'notes': 'synthetic; stems are perfect separations'}
+            'form': ' '.join(f'{l}{n}' for l, _, n in form) if form else '', 'leadLow': bool(opt.get('lead_low')), 'notes': 'synthetic; stems are perfect separations'}
     with open(os.path.join(d, 'case.json'), 'w') as f: json.dump(meta, f, indent=1)
     return name
 

@@ -88,6 +88,44 @@ enum GuitarChords {
     }
 }
 
+// MARK: - Shapes in another tuning / with a capo
+
+/// Guitarists name chords by the shape they finger: in E♭ tuning "Don't Cry" is played with Am,
+/// Dm, G, C shapes although it sounds G♯m, C♯m, F♯, B. The guitar diagrams show the shape.
+enum GuitarShapes {
+    /// Semitones added to a sounding root to get the shape that is fingered.
+    nonisolated(unsafe) static var offset = 0
+    /// Why ("E♭ Standard", "capo 2"), for the caption.
+    nonisolated(unsafe) static var reason = ""
+
+    static func use(for song: Song) {
+        if let a = song.analysis, a.chordsFromChart == true, let shift = a.chartShift, shift != 0 {
+            offset = (12 - shift) % 12
+            let chart = song.chordChart
+            if let c = chart, c.capo > 0 { reason = "capo \(c.capo)" }
+            else if let c = chart, c.tunedDown == 1 { reason = "E♭ tuning" }
+            else if let c = chart, c.tunedDown > 1 { reason = "tuned down \(c.tunedDown)" }
+            else { reason = "as in your chart" }
+            return
+        }
+        if let t = song.melodies?[MelodySource.rhythm.rawValue]?.instrument, !t.isBass, t.tuning.count >= 5 {
+            let a = t.tuning[t.tuning.count - 5]          // the A string
+            offset = ((45 - a) % 12 + 12) % 12
+            reason = offset == 0 ? "" : t.name
+            return
+        }
+        offset = 0; reason = ""
+    }
+
+    static func shapeRoot(_ soundingRoot: Int) -> Int { ((soundingRoot + offset) % 12 + 12) % 12 }
+
+    static func shapeName(_ s: ChordSegment, transpose: Int) -> String? {
+        guard offset != 0, s.isChord else { return nil }
+        let r = shapeRoot(s.root + transpose)
+        return ChordNaming.spelled(r, sharps: ![5, 10, 3].contains(r)) + (s.suffix ?? s.quality.suffix)
+    }
+}
+
 // MARK: - Diagram views
 
 /// Shows a chord as either a piano or a guitar diagram.
@@ -102,9 +140,10 @@ struct ChordDiagramView: View {
         case .piano:
             PianoView(highlight: segment?.pitchClasses(transpose: transpose) ?? [], root: segment?.isChord == true ? root : nil)
         case .guitar:
+            // the shape that is fingered (another tuning / capo moves it away from the sound)
             GuitarChordView(voicing: segment.flatMap { s in
-                s.isChord ? GuitarChords.voicing(root: (s.root + transpose + 12) % 12, quality: s.quality) : nil
-            }, root: root)
+                s.isChord ? GuitarChords.voicing(root: GuitarShapes.shapeRoot(s.root + transpose), quality: s.quality) : nil
+            }, root: root.map { GuitarShapes.shapeRoot($0) })
         }
     }
 }
@@ -211,6 +250,12 @@ struct ChordShapeCard: View {
                 .foregroundStyle(isCurrent ? theme.accentColor : theme.textColor)
             ChordDiagramView(style: style, segment: segment, transpose: transpose)
                 .frame(width: style == .guitar ? 50 : 76, height: style == .guitar ? 56 : 30)
+            if style == .guitar, let shape = GuitarShapes.shapeName(segment, transpose: transpose) {
+                Text("\(shape) shape")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(theme.subtextColor)
+                    .help("Fingered as \(shape) (\(GuitarShapes.reason))")
+            }
         }
         .padding(5)
         .background(

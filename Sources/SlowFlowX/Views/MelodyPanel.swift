@@ -13,9 +13,11 @@ private enum FingeringCache {
     private static var cache: [String: TabLayout] = [:]
 
     static func layout(songID: String, track: MelodyTrack, transpose: Int, grid: RhythmGrid) -> TabLayout {
-        let key = "\(songID)|\(track.source.rawValue)|\(transpose)|\(track.analyzedAt.timeIntervalSince1970)|\(track.notes.count)|\(track.instrument.id)|\(grid.bpm)|\(grid.offset)"
+        let key = "\(songID)|\(track.source.rawValue)|\(transpose)|\(track.analyzedAt.timeIntervalSince1970)|\(track.notes.count)|\(track.instrument.id)|\(grid.bpm)|\(grid.offset)|\(track.scaleRoot ?? -1)|\(track.stringChoices?.description ?? "")"
         if let p = cache[key] { return p }
-        let p = TabFingering.layout(for: track.notes, instrument: track.instrument, transpose: transpose, grid: grid)
+        let p = TabFingering.layout(for: track.notes, instrument: track.instrument, transpose: transpose, grid: grid,
+                                    preferredPosition: track.soloPosition(transpose: transpose),
+                                    forcedStrings: track.forcedStrings)
         if cache.count > 40 { cache.removeAll() }
         cache[key] = p
         return p
@@ -30,6 +32,8 @@ struct MelodyPanel: View {
     @AppStorage("melodySource") private var sourceRaw = MelodySource.vocal.rawValue
     @AppStorage("melodyViewStyle") private var styleRaw = MelodyViewStyle.tab.rawValue
     @AppStorage("melodyWindowSeconds") private var windowSeconds = 8.0
+    @State private var editingNote: Int?
+    @State private var noteAnchor = UnitPoint.center
     let song: Song
 
     private var source: MelodySource { MelodySource(rawValue: sourceRaw) ?? .vocal }
@@ -119,7 +123,14 @@ struct MelodyPanel: View {
                                      showsStrokes: track.usesStrums,
                                      chords: chords, grid: grid,
                                      time: player.currentTime, transpose: transpose,
-                                     onSeek: { player.seek(to: $0) })
+                                     onSeek: { player.seek(to: $0) },
+                                     onEditNote: track.usesStrums ? nil : { i, anchor in noteAnchor = anchor; editingNote = i })
+                        .popover(isPresented: Binding(get: { editingNote != nil }, set: { if !$0 { editingNote = nil } }),
+                                 attachmentAnchor: .point(noteAnchor), arrowEdge: .top) {
+                            if let i = editingNote, track.notes.indices.contains(i) {
+                                NoteEditor(song: song, track: track, index: i, transpose: transpose) { editingNote = nil }
+                            }
+                        }
                     case .piano:
                         PianoRollView(notes: track.displayNotes(chords: chords),
                                       chords: chords, grid: grid, quantize: 0,
@@ -192,16 +203,19 @@ struct MelodyPanel: View {
         let ends = groups.map { g in g.map { track.notes[$0].end }.max() ?? track.notes[g[0]].start }
         let q = RhythmQuantizer.quantize(starts: starts, ends: ends, grid: grid, resolution: 1)
         let events: [SheetEvent] = q.compactMap { e in
-            var frets: [Int: Int] = [:]
+            var frets: [Int: Int] = [:], noteAt: [Int: Int] = [:], weak = Set<Int>()
             var shift = 0
             for i in groups[e.index] {
                 guard let p = positions[i] else { continue }
                 frets[p.string] = p.fret
+                noteAt[p.string] = i
+                if track.notes[i].confidence < Self.weakNote { weak.insert(p.string) }
                 if p.octaveShift != 0 { shift = p.octaveShift }
             }
             guard !frets.isEmpty else { return nil }
             return SheetEvent(grid: e, start: starts[e.index], end: ends[e.index], frets: frets,
-                              mark: shift == 0 ? nil : (shift > 0 ? "8vb" : "8va"), down: nil)
+                              mark: shift == 0 ? nil : (shift > 0 ? "8vb" : "8va"), down: nil,
+                              notes: noteAt, weak: weak)
         }
         // Slightly staggered attacks that land on the same 16th are one chord on paper.
         var merged: [SheetEvent] = []
@@ -210,13 +224,18 @@ struct MelodyPanel: View {
                 merged[merged.count - 1] = SheetEvent(grid: last.grid.endStep >= e.grid.endStep ? last.grid : e.grid,
                                                       start: last.start, end: max(last.end, e.end),
                                                       frets: last.frets.merging(e.frets) { old, _ in old },
-                                                      mark: last.mark ?? e.mark, down: nil)
+                                                      mark: last.mark ?? e.mark, down: nil,
+                                                      notes: last.notes.merging(e.notes) { old, _ in old },
+                                                      weak: last.weak.union(e.weak.filter { last.frets[$0] == nil }))
             } else {
                 merged.append(e)
             }
         }
         return merged
     }
+
+    /// Notes the transcriber heard only faintly are drawn as "unsure".
+    static let weakNote: Float = 0.35
 
     private func footnote(_ track: MelodyTrack) -> String {
         if track.usesStrums {
@@ -701,6 +720,8 @@ struct SheetEvent {
     let frets: [Int: Int]        // string → fret
     let mark: String?            // e.g. "8va"
     let down: Bool?              // strum direction (rhythm part)
+    var notes: [Int: Int] = [:]  // string → index in the track's notes (for editing)
+    var weak: Set<Int> = []      // strings whose note the transcription is unsure about
 }
 
 /// Layout shared by drawing and hit-testing.
@@ -762,6 +783,25 @@ private struct TabSheetView: View {
     let time: Double
     let transpose: Int
     let onSeek: (Double) -> Void
+    var onEditNote: ((Int, UnitPoint) -> Void)? = nil
+
+    /// The note drawn at `p` (index in the track's notes).
+    private func note(at p: CGPoint, layout: SheetLayout) -> Int? {
+        let r = Int(p.y / layout.systemHeight)
+        guard r >= 0 && r < layout.rows else { return nil }
+        let rowIndex = layout.firstRow + r
+        let rowStart = rowIndex * layout.barsPerRow * 16, rowEnd = rowStart + layout.barsPerRow * 16
+        var best: (d: CGFloat, index: Int)?
+        for e in events where e.grid.startStep >= rowStart && e.grid.startStep < rowEnd {
+            let x = layout.x(step: Double(e.grid.startStep), rowIndex: rowIndex)
+            guard abs(x - p.x) < 10 else { continue }
+            for (s, i) in e.notes {
+                let d = abs(layout.y(string: s, row: r) - p.y) + abs(x - p.x)
+                if d < 14, best == nil || d < best!.d { best = (d, i) }
+            }
+        }
+        return best?.index
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -849,7 +889,16 @@ private struct TabSheetView: View {
                             let rect = CGRect(x: x - w / 2, y: yy - 6.5, width: w, height: 13)
                             ctx.fill(Path(roundedRect: rect, cornerRadius: 4),
                                      with: .color(active ? theme.accentColor : theme.elevatedColor))
-                            ctx.draw(label, at: CGPoint(x: x, y: yy))
+                            if e.weak.contains(s) && !active {
+                                // unsure note: dashed box, lighter number
+                                ctx.stroke(Path(roundedRect: rect, cornerRadius: 4),
+                                           with: .color(theme.subtextColor.opacity(0.8)), style: StrokeStyle(lineWidth: 0.8, dash: [2, 2]))
+                                ctx.opacity = 0.55
+                                ctx.draw(label, at: CGPoint(x: x, y: yy))
+                                ctx.opacity = 1
+                            } else {
+                                ctx.draw(label, at: CGPoint(x: x, y: yy))
+                            }
                         }
                         if let mark = e.mark, let s = e.frets.keys.first {
                             ctx.draw(Text(mark).font(.system(size: 7, weight: .semibold)).foregroundColor(theme.subtextColor),
@@ -868,6 +917,11 @@ private struct TabSheetView: View {
                 }
             }
             .contentShape(Rectangle())
+            .onTapGesture(count: 2) { p in
+                if let i = note(at: p, layout: layout), let edit = onEditNote {
+                    edit(i, UnitPoint(x: p.x / max(geo.size.width, 1), y: p.y / max(geo.size.height, 1)))
+                }
+            }
             .onTapGesture { p in
                 if let step = layout.step(at: p) { onSeek(max(0, grid.time(ofStep: step))) }
             }

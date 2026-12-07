@@ -116,8 +116,16 @@ private struct NowChordView: View {
             }
 
             if style == .guitar {
-                ChordDiagramView(style: .guitar, segment: current, transpose: transpose)
-                    .frame(width: 76, height: 86)
+                VStack(spacing: 2) {
+                    ChordDiagramView(style: .guitar, segment: current, transpose: transpose)
+                        .frame(width: 76, height: 86)
+                    if let s = current, let shape = GuitarShapes.shapeName(s, transpose: transpose) {
+                        Text("\(shape) shape · \(GuitarShapes.reason)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(theme.subtextColor)
+                            .lineLimit(1)
+                    }
+                }
             }
 
             VStack(alignment: .leading, spacing: 8) {

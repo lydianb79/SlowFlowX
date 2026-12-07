@@ -97,7 +97,9 @@ enum MusicXMLExport {
                                     instrument: TabInstrument) -> [Event] {
         let notes = track.notes
         guard !notes.isEmpty else { return [] }
-        let layout = TabFingering.layout(for: notes, instrument: instrument, transpose: transpose, grid: grid)
+        let layout = TabFingering.layout(for: notes, instrument: instrument, transpose: transpose, grid: grid,
+                                         preferredPosition: track.soloPosition(transpose: transpose),
+                                         forcedStrings: track.forcedStrings)
         let positions = tab ? layout.positions : []
         let groups = layout.groups
         let starts = groups.map { notes[$0[0]].start }

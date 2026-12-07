@@ -101,6 +101,30 @@ struct MelodyTrack: Codable, Hashable {
     var stemUsed: String? = nil
     /// Where in the stereo guitar stem the part was found ("left", "right", "centre", "wide").
     var stereoPart: String? = nil
+    /// Strings the player chose for single notes (key: note id) – the fingering keeps them.
+    var stringChoices: [String: Int]? = nil
+    /// The player deleted or changed notes (a new transcription would undo that).
+    var notesEdited: Bool? = nil
+
+    /// Note index → chosen string, for the fingering.
+    var forcedStrings: [Int: Int] {
+        guard let c = stringChoices, !c.isEmpty else { return [:] }
+        var out: [Int: Int] = [:]
+        for (i, n) in notes.enumerated() { if let s = c[n.id] { out[i] = s } }
+        return out
+    }
+
+    /// Root of the song's minor scale (the key, or its relative minor), pitch class.
+    /// Solos sit in the scale "box" around it.
+    var scaleRoot: Int? = nil
+
+    /// Fret of the index finger in the key's first pentatonic box (lead parts only).
+    func soloPosition(transpose: Int) -> Int? {
+        guard source == .lead, let r = scaleRoot else { return nil }
+        let low = instrument.tuning.first ?? 40
+        let f = ((r + transpose - low) % 12 + 12) % 12
+        return f == 0 ? 12 : f
+    }
     /// Transcription algorithm version (older tracks offer "Update Transcription").
     var version: Int? = nil
     /// Tuning used for the tab (id of a `Tuning` preset; nil = standard).
@@ -450,7 +474,8 @@ enum TabFingering {
     /// - the hand sits in a position and a dynamic-programming pass finds the sequence of positions
     ///   with the least, and physically possible, movement (big shifts need time), preferring the
     ///   lower neck and open strings where they fit.
-    static func layout(for notes: [MelodyNote], instrument: TabInstrument, transpose: Int, grid: RhythmGrid?) -> TabLayout {
+    static func layout(for notes: [MelodyNote], instrument: TabInstrument, transpose: Int, grid: RhythmGrid?,
+                       preferredPosition: Int? = nil, forcedStrings: [Int: Int] = [:]) -> TabLayout {
         let groups = NoteGrouping.groups(notes, grid: grid)
         guard !notes.isEmpty else { return TabLayout(groups: [], positions: []) }
         let tuning = instrument.tuning
@@ -519,6 +544,7 @@ enum TabFingering {
                 let usedStrings = Set(current.values.map(\.string))
                 for o in options {
                     for s in (allowOctaves ? 0 : minString)..<tuning.count where !usedStrings.contains(s) {
+                        if let forced = forcedStrings[i], forced != s { continue }   // the player's choice
                         let f = o.pitch - tuning[s]
                         guard f >= 0 && f <= instrument.maxFret else { continue }
                         var nlo = lo, nhi = hi
@@ -578,6 +604,10 @@ enum TabFingering {
             return c
         }
         func positionCost(_ pos: Int) -> Double {
+            // A solo lives in the key's scale box; leaving it costs a little per fret.
+            if let box = preferredPosition {
+                return Double(abs(pos - box)) * 0.2 + Double(max(0, pos - 15)) * 0.3
+            }
             // players stay low unless the music goes high; bassists even more so
             let base = Double(pos) * (hand.isBass ? 0.1 : 0.08)
             return base + Double(max(0, pos - 7)) * 0.25 + Double(max(0, pos - 12)) * 0.35
@@ -681,7 +711,9 @@ enum MelodyExport {
                 payload.append((frets, s.down ? "D" : "U", c.name(transpose: transpose)))
             }
         } else {
-            let layout = TabFingering.layout(for: track.notes, instrument: instrument, transpose: transpose, grid: grid)
+            let layout = TabFingering.layout(for: track.notes, instrument: instrument, transpose: transpose, grid: grid,
+                                             preferredPosition: track.soloPosition(transpose: transpose),
+                                             forcedStrings: track.forcedStrings)
             let positions = layout.positions
             for g in layout.groups {
                 var frets: [Int: Int] = [:]

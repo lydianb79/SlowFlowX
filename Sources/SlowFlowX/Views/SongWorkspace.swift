@@ -33,6 +33,7 @@ struct SongWorkspace: View {
     var body: some View {
         // Chord names are spelled for the song's key (G♯m in E major, A♭m in A♭ major).
         let _ = ChordNaming.useSpelling(for: song.analysis, transpose: model.player.pitchSemitones)
+        let _ = GuitarShapes.use(for: song)
         VStack(spacing: 0) {
             GeometryReader { geo in
                 // No scrolling: the waveform gives up height on small windows, the lower panel
@@ -233,6 +234,8 @@ private struct WaveformPanel: View {
     @State private var viewport = WaveformViewport()
     @State private var hover: Double?
     @State private var dragSelection: (Double, Double)?
+    @State private var editingChord: Int?
+    @State private var editAnchor = UnitPoint(x: 0.5, y: 0)
     @Environment(\.waveformHeight) private var waveHeight
 
     var body: some View {
@@ -365,10 +368,16 @@ private struct WaveformPanel: View {
                 ChordLane(chords: analysis.chords,
                           viewStart: viewport.start * duration, viewEnd: viewport.end * duration,
                           currentIndex: analysis.chordIndex(at: player.currentTime),
-                          transpose: transpose) { seg in
-                    player.seek(to: seg.start)
-                }
+                          transpose: transpose,
+                          onTap: { seg in player.seek(to: seg.start) },
+                          onEdit: { index, x in editAnchor = UnitPoint(x: x, y: 0); editingChord = index })
                 .frame(height: 24)
+                .popover(isPresented: Binding(get: { editingChord != nil }, set: { if !$0 { editingChord = nil } }),
+                         attachmentAnchor: .point(editAnchor), arrowEdge: .top) {
+                    if let i = editingChord, analysis.chords.indices.contains(i) {
+                        ChordEditor(song: song, index: i, segment: analysis.chords[i], transpose: transpose) { editingChord = nil }
+                    }
+                }
             }
         }
         .card(padding: 10)
@@ -566,6 +575,7 @@ private struct ChordLane: View {
     let currentIndex: Int?
     let transpose: Int
     let onTap: (ChordSegment) -> Void
+    let onEdit: (Int, Double) -> Void
 
     var body: some View {
         GeometryReader { geo in
@@ -577,9 +587,17 @@ private struct ChordLane: View {
                     let rect = CGRect(x: x0 + 0.5, y: 0, width: max(w - 1, 0.5), height: size.height)
                     let active = i == currentIndex
                     let color = theme.chordColor(root: (seg.root + transpose + 12) % 12)
-                    ctx.fill(Path(roundedRect: rect, cornerRadius: 4), with: .color(color.opacity(active ? 0.95 : 0.28)))
+                    let shape = Path(roundedRect: rect, cornerRadius: 4)
+                    // Unsure chords are drawn lighter with a dashed outline and a "?".
+                    ctx.fill(shape, with: .color(color.opacity(active ? 0.95 : (seg.isUncertain ? 0.12 : 0.28))))
+                    if seg.isUncertain {
+                        ctx.stroke(shape, with: .color(color.opacity(0.8)), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                    }
+                    if seg.edited == true {
+                        ctx.fill(Path(ellipseIn: CGRect(x: rect.maxX - 6, y: 2, width: 4, height: 4)), with: .color(theme.textColor.opacity(0.7)))
+                    }
                     if w > 24 {
-                        let label = Text(seg.name(transpose: transpose))
+                        let label = Text(seg.name(transpose: transpose) + (seg.isUncertain ? "?" : ""))
                             .font(.system(size: 10, weight: .bold, design: .rounded))
                             .foregroundColor(active ? .white : theme.textColor)
                         let visible = rect.intersection(CGRect(origin: .zero, size: size))
@@ -588,10 +606,15 @@ private struct ChordLane: View {
                 }
             }
             .contentShape(Rectangle())
+            .onTapGesture(count: 2) { location in
+                let t = viewStart + location.x / geo.size.width * (viewEnd - viewStart)
+                if let i = chords.lastIndex(where: { $0.start <= t }) { onEdit(i, location.x / max(geo.size.width, 1)) }
+            }
             .onTapGesture { location in
                 let t = viewStart + location.x / geo.size.width * (viewEnd - viewStart)
                 if let seg = chords.last(where: { $0.start <= t }) { onTap(seg) }
             }
+            .help("Click: jump to the chord · double-click: correct it. A “?” marks chords the analysis is unsure about.")
         }
     }
 }

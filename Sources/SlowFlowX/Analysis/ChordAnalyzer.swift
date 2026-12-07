@@ -205,18 +205,32 @@ final class ChordAnalyzer {
             for u in 1...units {
                 if u == units || path[u] != path[runStart] {
                     let s = path[runStart]
-                    var conf: Float = 0
+                    var conf: Float = 0, margin: Float = 0
                     if s < tCount {
-                        for k in runStart..<u { conf += unitRaw[k * tCount + s] }
+                        let minor = qualityOf[s] == .minor || qualityOf[s] == .minor7
+                        for k in runStart..<u {
+                            conf += unitRaw[k * tCount + s]
+                            // How far ahead of the best *different* chord (another root, or major
+                            // vs. minor) this one is; a 7th of the same chord is no rival.
+                            var rival: Float = 0
+                            for t in 0..<tCount where rootOf[t] != rootOf[s]
+                                || ((qualityOf[t] == .minor || qualityOf[t] == .minor7) != minor) {
+                                rival = max(rival, unitScores[k * tCount + t])
+                            }
+                            margin += unitScores[k * tCount + s] - rival
+                        }
                         conf /= Float(u - runStart)
+                        margin /= Float(u - runStart)
                     }
                     let start = max(0, unitStart[runStart])
                     let end = u == units ? duration : unitStart[u]
-                    segments.append(ChordSegment(
+                    var seg = ChordSegment(
                         start: start, end: end,
                         root: s < tCount ? rootOf[s] : -1,
                         quality: s < tCount ? qualityOf[s] : .none,
-                        confidence: conf))
+                        confidence: conf)
+                    if s < tCount { seg.certainty = max(0, min(1, 0.5 + margin * Self.certaintyScale)) }
+                    segments.append(seg)
                     runStart = u
                 }
             }
@@ -287,6 +301,10 @@ final class ChordAnalyzer {
         }
         return result
     }
+
+    /// Maps the score margin over the best rival chord to 0…1 (0.5 = a tie). Calibrated on the
+    /// evaluation corpus (see docs/eval).
+    static let certaintyScale: Float = 6
 
     // MARK: - STFT
 
@@ -487,6 +505,9 @@ final class ChordAnalyzer {
                 last.confidence = total > 0
                     ? (last.confidence * Float(last.duration) + seg.confidence * Float(seg.duration)) / Float(total)
                     : last.confidence
+                if let a = last.certainty, let b = seg.certainty, total > 0 {
+                    last.certainty = (a * Float(last.duration) + b * Float(seg.duration)) / Float(total)
+                }
                 last.end = seg.end
                 merged[merged.count - 1] = last
             } else {

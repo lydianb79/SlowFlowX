@@ -32,6 +32,7 @@ enum Evaluator {
         var keyCorrect = false, keyFound = ""
         var tempoFound = 0.0, tempoTruth = 0.0, tempoCorrect = false
         var beatF = 0.0
+        var flagRecall = 0.0, flagPrecision = 0.0, flaggedShare = 0.0
         var chordsChart = 0.0, chartShift = 0, chartSections = ""
         var downbeatCorrect = false, sections = "", sectionsTruth = ""
         var notesF: [String: Double] = [:]               // part → onset+pitch F-measure
@@ -90,6 +91,27 @@ enum Evaluator {
             }
         }
         return total > 0 ? Double(correct) / Double(total) : 0
+    }
+
+    /// How well the "uncertain" flag finds the wrong chords: (share of wrong time that is flagged,
+    /// share of flagged time that is wrong, share of all time flagged).
+    static func flagScore(_ pred: [ChordSegment], _ truth: [TruthChord]) -> (recall: Double, precision: Double, flagged: Double) {
+        var wrong = 0, wrongFlagged = 0, flagged = 0, total = 0
+        for c in truth {
+            var t = c.start + 0.025
+            while t < c.end {
+                total += 1
+                let p = pred.first(where: { $0.start <= t && t < $0.end })
+                let ok = p.map { $0.isChord && $0.root == c.root && ($0.quality == .minor || $0.quality == .minor7) == c.minor } ?? false
+                let flag = p?.isUncertain ?? false
+                if !ok { wrong += 1; if flag { wrongFlagged += 1 } }
+                if flag { flagged += 1 }
+                t += 0.05
+            }
+        }
+        return (wrong > 0 ? Double(wrongFlagged) / Double(wrong) : 1,
+                flagged > 0 ? Double(flagged - (flagged - wrongFlagged)) / Double(flagged) : 1,
+                total > 0 ? Double(flagged) / Double(total) : 0)
     }
 
     /// Beat F-measure with a ±70 ms window (one-to-one matching).
@@ -166,6 +188,8 @@ enum Evaluator {
         // Chords, key, tempo, beats – full mix, then with stems
         let mix = try ChordAnalyzer().analyze(url: file("mix.wav")) { _, _ in }
         r.chordsMix = chordScore(mix.chords, truthChords)
+        let flags = flagScore(mix.chords, truthChords)
+        r.flagRecall = flags.recall; r.flagPrecision = flags.precision; r.flaggedShare = flags.flagged
         // As in the app once stems exist: the beat grid comes from the drum stem.
         let drumGrid = ChordAnalyzer.beatGrid(fromDrums: file("drums.wav"))
         let stems = try ChordAnalyzer().analyze(url: file("mix.wav"), harmonyURLs: [file("guitar.wav"), file("other.wav")],
@@ -228,7 +252,13 @@ enum Evaluator {
             let truth = loadNotes(file(truthFile)).sorted { $0.start != $1.start ? $0.start < $1.start : $0.midi < $1.midi }
             guard !truth.isEmpty else { continue }
             let notes = truth.map { MelodyNote(start: $0.start, end: $0.end, midi: $0.midi, confidence: 0.8) }
-            let layout = TabFingering.layout(for: notes, instrument: instrument, transpose: 0, grid: grid)
+            // The app places solos in the key's scale box (lead track with the song's key).
+            var lead = MelodyTrack(source: .lead, notes: notes, analyzedAt: Date(), usedMetal: false)
+            lead.tuningID = presetID
+            lead.scaleRoot = keyMinor ? keyRoot : (keyRoot + 9) % 12
+            let preferred = part == "lead" && !(meta["leadLow"] as? Bool ?? false) ? lead.soloPosition(transpose: 0) : nil
+            let layout = TabFingering.layout(for: notes, instrument: instrument, transpose: 0, grid: grid,
+                                             preferredPosition: preferred)
             var agree = 0
             for (i, t) in truth.enumerated() {
                 if let p = layout.positions[i], p.string == t.string, p.fret == t.fret { agree += 1 }
@@ -278,6 +308,7 @@ enum Evaluator {
         md += "| Chords, full mix | \(pct(avg { $0.chordsMix })) |\n"
         md += "| Chords, with stems | \(pct(avg { $0.chordsStems })) |\n"
         md += "| Chords, chart on full mix | \(pct(avg { $0.chordsChart })) |\n"
+        md += "| Uncertain flag (full mix): wrong time flagged / flagged time wrong / time flagged | \(pct(avg { $0.flagRecall })) / \(pct(avg { $0.flagPrecision })) / \(pct(avg { $0.flaggedShare })) |\n"
         md += "| Key correct | \(ok.filter(\.keyCorrect).count)/\(ok.count) |\n"
         md += "| Tempo correct (±4%) | \(ok.filter(\.tempoCorrect).count)/\(ok.count) |\n"
         md += "| Beat F | \(String(format: "%.2f", avg { $0.beatF })) |\n"

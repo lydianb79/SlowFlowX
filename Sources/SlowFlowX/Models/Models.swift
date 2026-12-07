@@ -75,6 +75,13 @@ struct ChordSegment: Codable, Hashable, Identifiable {
     /// Name as written in a pasted chord chart ("sus4", "add9") and slash bass; nil = detected.
     var suffix: String? = nil
     var bass: Int? = nil
+    /// How sure the analysis is (0…1; < 0.5 means another chord fits about as well). nil = from
+    /// a chart or set by hand.
+    var certainty: Float? = nil
+    /// The player changed this chord.
+    var edited: Bool? = nil
+
+    var isUncertain: Bool { (certainty ?? 1) < 0.55 && edited != true }
 
     var id: Double { start }
     var duration: Double { end - start }
@@ -110,6 +117,9 @@ struct SongAnalysis: Codable, Hashable {
     var chartShift: Int? = nil
     /// Chords were read from the separated instrument stems (bass for the root).
     var chordsFromStems: Bool? = nil
+
+    /// Root of the minor scale of the key (the relative minor in a major key).
+    var minorScaleRoot: Int { keyIsMinor ? keyRoot : (keyRoot + 9) % 12 }
 
     func keyName(transpose: Int = 0) -> String {
         ChordNaming.spelled(keyRoot + transpose, sharps: ChordNaming.keyUsesSharps(root: keyRoot + transpose, minor: keyIsMinor))

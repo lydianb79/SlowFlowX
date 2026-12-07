@@ -233,7 +233,8 @@ final class AppModel {
                     if var a = s.analysis {
                         // Re-analysis replaces chords and key only: tempo and beat grid stay as they are
                         // (they have their own tools and may have been set by hand or from the drums).
-                        a.chords = result.chords
+                        // Chords the player corrected by hand stay as they are.
+                        a.chords = ChordEditing.keepEdits(from: a.chords, in: result.chords)
                         a.keyRoot = result.keyRoot
                         a.keyIsMinor = result.keyIsMinor
                         a.usedMetal = result.usedMetal
@@ -248,7 +249,10 @@ final class AppModel {
                         a.refreshSections()
                         s.analysis = a
                         if let g = a.grid, var m = s.melodies {
-                            for k in Array(m.keys) { m[k]?.bpm = g.bpm; m[k]?.beatOffset = g.offset }
+                            for k in Array(m.keys) {
+                                m[k]?.bpm = g.bpm; m[k]?.beatOffset = g.offset
+                                m[k]?.scaleRoot = a.minorScaleRoot
+                            }
                             s.melodies = m
                         }
                     } else {
@@ -363,6 +367,7 @@ final class AppModel {
                 update(id) { song in
                     // One beat grid for the whole song: the part takes the song's bar lines.
                     if let g = song.analysis?.grid { track.bpm = g.bpm; track.beatOffset = g.offset }
+                    track.scaleRoot = song.analysis?.minorScaleRoot
                     var m = song.melodies ?? [:]
                     m[source.rawValue] = track
                     song.melodies = m
@@ -474,6 +479,57 @@ final class AppModel {
     /// Tempo is a property of the song: changing it updates the song and every transcribed part.
     func setMelodyTempo(_ id: String, source: MelodySource, bpm: Double) {
         setSongTempo(id, bpm: bpm, offset: nil)
+    }
+
+    // MARK: Note editing (tab)
+
+    func deleteNote(_ id: String, source: MelodySource, index: Int) {
+        update(id) { s in
+            guard var t = s.melodies?[source.rawValue], t.notes.indices.contains(index) else { return }
+            let removed = t.notes.remove(at: index)
+            t.stringChoices?[removed.id] = nil
+            t.notesEdited = true
+            s.melodies?[source.rawValue] = t
+        }
+        if guideSource == source && selectedID == id { setGuide(id, source: source) }
+    }
+
+    /// Play this note on `string` (nil = let the fingering decide again).
+    func setNoteString(_ id: String, source: MelodySource, index: Int, string: Int?) {
+        update(id) { s in
+            guard var t = s.melodies?[source.rawValue], t.notes.indices.contains(index) else { return }
+            var choices = t.stringChoices ?? [:]
+            choices[t.notes[index].id] = string
+            t.stringChoices = choices
+            s.melodies?[source.rawValue] = t
+        }
+    }
+
+    // MARK: Chord editing
+
+    /// Replace the chord at `index` (root -1 = no chord).
+    func setChord(_ id: String, index: Int, root: Int, quality: ChordQuality) {
+        editChords(id) { ChordEditing.set(&$0, index: index, root: root, quality: quality) }
+    }
+
+    /// Split the chord that is playing at `time` on the nearest beat.
+    func splitChord(_ id: String, at time: Double) {
+        let grid = songs.first(where: { $0.id == id })?.analysis?.grid
+        editChords(id) { ChordEditing.split(&$0, at: time, grid: grid) }
+    }
+
+    /// Join the chord at `index` with the next one (the next one's time goes to this chord).
+    func mergeChordWithNext(_ id: String, index: Int) {
+        editChords(id) { ChordEditing.mergeWithNext(&$0, index: index) }
+    }
+
+    private func editChords(_ id: String, _ change: (inout [ChordSegment]) -> Void) {
+        update(id) { s in
+            guard var a = s.analysis else { return }
+            change(&a.chords)
+            if a.chordsFromChart != true { a.refreshSections() }
+            s.analysis = a
+        }
     }
 
     /// Paste a chord chart: chords are re-read with the chart's chords placed on the audio.
