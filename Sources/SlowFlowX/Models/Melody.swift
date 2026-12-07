@@ -77,16 +77,6 @@ struct MelodyNote: Codable, Hashable, Identifiable {
     func name(transpose: Int = 0) -> String { MidiNote.name(midi + transpose) }
 }
 
-/// One strum of a rhythm-guitar part.
-struct Strum: Codable, Hashable, Identifiable {
-    var start: Double
-    var end: Double
-    var down: Bool
-    var strength: Float
-
-    var id: Double { start }
-}
-
 struct MelodyTrack: Codable, Hashable {
     var source: MelodySource
     var notes: [MelodyNote]
@@ -95,8 +85,6 @@ struct MelodyTrack: Codable, Hashable {
     /// Tempo and first-beat position detected for this part (seconds).
     var bpm: Double? = nil
     var beatOffset: Double? = nil
-    /// Rhythm part only.
-    var strums: [Strum]? = nil
     /// Stem the part was transcribed from (nil = full mix).
     var stemUsed: String? = nil
     /// Where in the stereo guitar stem the part was found ("left", "right", "centre", "wide").
@@ -131,18 +119,11 @@ struct MelodyTrack: Codable, Hashable {
     var tuningID: String? = nil
     /// true when the player picked the tuning (kept when the part is transcribed again).
     var tuningUserSet: Bool? = nil
-    /// "basic-pitch" (neural, polyphonic) or nil (classic single-pitch tracker).
+    /// "basic-pitch" (older versions also had a classic single-pitch tracker).
     var engine: String? = nil
     static let currentVersion = 7
     var isOutdated: Bool { (version ?? 0) < Self.currentVersion }
-    var usesNeuralModel: Bool { engine == "basic-pitch" }
-
-    /// Older rhythm tracks only know strum times (shapes came from the chord analysis);
-    /// new ones contain the real notes that were played.
-    var usesStrums: Bool { source.isRhythm && notes.isEmpty && !(strums ?? []).isEmpty }
-
-    var isEmpty: Bool { usesStrums ? (strums ?? []).isEmpty : notes.isEmpty }
-    var eventCount: Int { usesStrums ? (strums ?? []).count : notes.count }
+    var isEmpty: Bool { notes.isEmpty }
 
     /// Instrument and tuning the tab is written for.
     var instrument: TabInstrument {
@@ -162,16 +143,6 @@ struct MelodyTrack: Codable, Hashable {
         return (n.start <= time && time < n.end) ? lo : nil
     }
 
-    func strumIndex(at time: Double) -> Int? {
-        guard let s = strums, !s.isEmpty else { return nil }
-        var lo = 0, hi = s.count - 1
-        while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            if s[mid].start <= time { lo = mid } else { hi = mid - 1 }
-        }
-        return (s[lo].start <= time && time < s[lo].end) ? lo : nil
-    }
-
     func grid(fallbackBPM: Double) -> RhythmGrid {
         // Tracks from older versions measured tempo on the isolated stem, which is unreliable:
         // use the song's tempo for them until they are transcribed again.
@@ -179,21 +150,6 @@ struct MelodyTrack: Codable, Hashable {
         let own = trusted ? (bpm ?? 0) : 0
         let b = own > 30 ? own : (fallbackBPM > 30 ? fallbackBPM : 120)
         return RhythmGrid(bpm: b, offset: trusted ? (beatOffset ?? 0) : 0)
-    }
-
-    /// Notes to display for this part. For the rhythm part these are the chord tones of each strum.
-    func displayNotes(chords: [ChordSegment]) -> [MelodyNote] {
-        guard usesStrums else { return notes }
-        var out: [MelodyNote] = []
-        for s in strums ?? [] {
-            guard let chord = Self.chord(at: s.start + 0.02, in: chords) else { continue }
-            for (i, iv) in chord.quality.intervals.enumerated() {
-                // close voicing: root in octave 3, upper tones an octave higher
-                let midi = 48 + chord.root + iv + (i == 0 ? 0 : 12)
-                out.append(MelodyNote(start: s.start + Double(i) * 0.0001, end: s.end, midi: midi, confidence: s.strength))
-            }
-        }
-        return out.sorted { $0.start < $1.start }
     }
 
     static func chord(at time: Double, in chords: [ChordSegment]) -> ChordSegment? {
@@ -701,16 +657,7 @@ enum MelodyExport {
         var starts: [Double] = [], ends: [Double] = []
         var payload: [(frets: [Int: Int], stroke: String, chord: String)] = []
 
-        if track.usesStrums {
-            for s in track.strums ?? [] {
-                guard let c = MelodyTrack.chord(at: s.start + 0.02, in: chords),
-                      let v = GuitarChords.voicing(root: (c.root + transpose + 12) % 12, quality: c.quality) else { continue }
-                var frets: [Int: Int] = [:]
-                for (i, f) in v.frets.enumerated() where f >= 0 { frets[i] = f }
-                starts.append(s.start); ends.append(s.end)
-                payload.append((frets, s.down ? "D" : "U", c.name(transpose: transpose)))
-            }
-        } else {
+        do {
             let layout = TabFingering.layout(for: track.notes, instrument: instrument, transpose: transpose, grid: grid,
                                              preferredPosition: track.soloPosition(transpose: transpose),
                                              forcedStrings: track.forcedStrings)
@@ -745,11 +692,10 @@ enum MelodyExport {
         }
 
         var out = "\(title)\n"
-        out += "\(track.source.label) · auto-transcribed by SlowFlowX\(track.usesNeuralModel ? " (Basic Pitch)" : "") – check by ear\n"
+        out += "\(track.source.label) · auto-transcribed by SlowFlowX (Basic Pitch) – check by ear\n"
         out += "Tempo ≈ \(Int(grid.bpm.rounded())) BPM · \(instrument.isBass ? "Bass" : "Guitar"), \(instrument.label)"
         if transpose != 0 { out += String(format: " · transposed %+d", transpose) }
         out += "\nRhythm: W whole · H half · Q quarter · E eighth · S sixteenth · . dotted"
-        if track.usesStrums { out += " · D/U = down/up strum" }
         out += "\n\n"
 
         func cell(_ s: String) -> String { s.isEmpty ? "   " : s.padding(toLength: 3, withPad: " ", startingAt: 0) }
@@ -789,7 +735,6 @@ enum MelodyExport {
                 rhythm += " "; strokes += " "
             }
             out += rhythm + "\n"
-            if track.usesStrums { out += strokes + "\n" }
             out += "\n"
             bar = endBar
         }
@@ -802,7 +747,7 @@ enum MelodyExport {
                          transpose: Int, resolution: Int) -> Data {
         let ppq = 480
         let grid = track.grid(fallbackBPM: fallbackBPM)
-        let notes = track.displayNotes(chords: chords)
+        let notes = track.notes
         let shift = grid.beat * (grid.offset / grid.beat).rounded(.up) - grid.offset
 
         let quantized: [GridEvent]? = resolution > 0
@@ -817,7 +762,6 @@ enum MelodyExport {
             if let q = quantized, i < q.count {
                 start = grid.time(ofStep: Double(q[i].startStep))
                 end = grid.time(ofStep: Double(q[i].endStep))
-                if track.usesStrums { end = max(end, n.end) }   // chord tones share a strum: don't clip
             }
             let note = UInt8(clamping: max(0, min(127, n.midi + transpose)))
             let vel = UInt8(clamping: 60 + Int(min(max(n.confidence, 0), 1) * 50))

@@ -335,12 +335,16 @@ final class AppModel {
             separateStems(id, engine: tools.demucsReady ? .demucs : .builtin)
             return
         }
+        // The part's own stem (never the full mix).
+        guard let stemKind = song.stems?.bestStem(for: source),
+              let url = song.stems?.url(stemKind, songID: id),
+              FileManager.default.fileExists(atPath: url.path) else {
+            show("No stem for the \(source.label.lowercased())",
+                 "The separated stems of this song have no \(source.label.lowercased()) part. Separate the stems again (Song menu) and transcribe once more.")
+            return
+        }
         melodyStatus[key] = AnalysisStatus(stage: "Preparing", progress: 0)
-        // Transcribe from the isolated stem when one exists (much more accurate than the full mix).
-        let stemKind = song.stems?.bestStem(for: source)
-        let url = stemKind.flatMap { song.stems?.url($0, songID: id) }
-            .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } ?? song.audioURL
-        let usedStem = url == song.audioURL ? nil : stemKind?.rawValue
+        let usedStem: String? = stemKind.rawValue
         // Beat grid reference: drums stem if available, otherwise the full mix (never an isolated
         // vocal/guitar stem, which has no reliable pulse).
         let rhythmURL = song.stems?.url(.drums, songID: id)
@@ -360,7 +364,7 @@ final class AppModel {
                 track.stemUsed = usedStem
                 track.version = MelodyTrack.currentVersion
                 if let old = songs.first(where: { $0.id == id })?.melodies?[source.rawValue],
-                   old.tuningUserSet == true, track.usesNeuralModel {
+                   old.tuningUserSet == true {
                     track.tuningID = old.tuningID
                     track.tuningUserSet = true
                 }
@@ -386,7 +390,7 @@ final class AppModel {
     /// so you can hear where the tab differs from the recording.
     func setGuide(_ id: String, source: MelodySource?) {
         guard let song = songs.first(where: { $0.id == id }), selectedID == id else { return }
-        guard let source, let track = song.melodies?[source.rawValue], !track.isEmpty, !track.usesStrums else {
+        guard let source, let track = song.melodies?[source.rawValue], !track.isEmpty else {
             guideSource = nil
             do { try player.setGuide(nil) } catch { show("Couldn't change playback", error.localizedDescription) }
             return

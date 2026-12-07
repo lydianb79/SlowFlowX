@@ -39,8 +39,11 @@ Unzip, move **SlowFlowX.app** to Applications, then **right-click → Open** the
 - The audio is turned into a spectrum with **vDSP** (8192-point FFT, 93 ms hop).
 - The **`fold_chroma` Metal compute kernel** turns the spectrum into a 12-bin chromagram.
 - The **`score_chords` Metal compute kernel** compares every frame against 48 chord templates (maj, min, 7, m7) that take harmonics into account.
-- An **HMM / Viterbi** pass smooths the result so chord changes are stable and musical.
-- **Key** (Krumhansl–Schmuckler) and **tempo** (onset autocorrelation) are estimated as well.
+- **Beat-synchronous decoding**: an HMM / Viterbi pass decides one chord per beat, so chords change on beats and don't flicker.
+- **With stems** (after separation): chords are read from guitar, piano and other, and the **bass stem gives the root**.
+- **Key** from the chords (which chords belong to it, which chords open the phrases), with key-aware spelling (G♯m in E major, A♭ in F minor).
+- **Tempo** from an onset-envelope autocorrelation, refined over many beats, with a half-time check (kick and snare mark the beat). After stem separation it comes from the drums stem.
+- **Bars and parts**: beat 1 is found from where chords change and where the kick and bass hit. The song is split into 4-bar phrases; phrases with the same chords share a letter (Intro, A, B, …, Outro). The parts show above the chord lane – click one to loop it.
 
 ### Chords
 - A large **current / next chord** display, including how long until the next change at your current speed.
@@ -49,6 +52,10 @@ Unzip, move **SlowFlowX.app** to Applications, then **right-click → Open** the
   - Root notes are highlighted.
 - **Chords in this song**: a strip showing every chord the song uses, with its shape.
 - A **progression row** that slides to keep the current chord centred. Click a chord to jump to it, or right-click it to loop it.
+- **Paste a chord chart** (Song › Paste Chord Chart…, ⇧⌘K): paste the chords from a tab site as they are – chord lines above lyrics, [Verse] / [Chorus] headers, "x4" repeats, capo, E♭ tuning, slash chords. SlowFlowX keeps the chart's chords and finds **when** each one is played (an HMM over the chart that can repeat parts and finds the transposition itself). Parts written without chords repeat the earlier part, and the chart's section names label the song parts.
+- **Unsure chords** – where another chord fits the audio almost as well – are drawn dashed with a "?".
+- **Correct chords by hand**: double-click a chord in the chord lane to change root and quality, split it at the playhead or join it with the next. Your edits are kept when the song is analysed again.
+- **Shapes in other tunings**: in E♭ or D tuning (detected from the rhythm guitar, or from your chart's capo / tuning) the guitar diagrams show the shape you finger, e.g. G♯m · *Am shape*.
 
 ### Stem separation
 - **Split any song into stems**: vocals, drums, bass, guitar, piano and other.
@@ -58,7 +65,7 @@ Unzip, move **SlowFlowX.app** to Applications, then **right-click → Open** the
 - **Stem mixer** under the waveform: mute, solo or set the volume of each stem while playing. All six Demucs stems always fit: on narrow windows the channels switch to icon-only pills (hover for the name).
   - All stems stay sample-locked, and speed, transpose and loops still apply.
   - Right-click a stem for **Solo only** or **Everything except** (a karaoke or play-along backing track).
-- **Better transcriptions**: each part is transcribed from its isolated stem when one exists (vocal melody → vocals, bass → bass, lead and rhythm → guitar). On-device lyric transcription uses the vocals stem.
+- **Transcriptions from stems only**: each part is transcribed from its isolated stem (vocal melody → vocals, bass → bass, lead and rhythm → guitar), never from the full mix; if there are no stems yet they are separated first. On-device lyric transcription uses the vocals stem.
 
 ### Tab & notes (riffs and melodies)
 - **Melody transcription**: pick the **vocal melody**, a **lead guitar riff**, the **rhythm guitar** or the **bass line**, and SlowFlowX transcribes it from its isolated stem.
@@ -66,29 +73,29 @@ Unzip, move **SlowFlowX.app** to Applications, then **right-click → Open** the
   - **Part clean-up**: overtone "ghost" notes riding on a stronger note are removed. Voice and bass are reduced to one line, lead to at most two notes at a time, and rhythm guitar keeps full chords.
   - **Stray-note filter (all parts)**: short, weak notes far outside the range the part is playing at that moment (overtones and bleed from other instruments) are removed. Strong notes always stay, so real jumps and accents are kept.
   - **Rhythm guitar shows what is really played**: the actual chord voicings and riffs, instead of generic shapes from the chord analysis.
-  - If the model can't be loaded, SlowFlowX falls back to the classic single-note tracker (Metal harmonic salience → Viterbi → note segmentation).
+  - **Lead and rhythm are told apart**: Demucs gives one guitar stem for all guitars, so SlowFlowX looks where each guitar sits in the stereo field – rhythm left and lead right, or a double-tracked rhythm spread wide with the lead in the middle (read from L−R, where the centre cancels). The single-note guitar becomes the lead, the chordal one the rhythm. The tab shows where the part was found ("guitar stem, right").
 - **Guitar / bass tab in a printed-sheet layout**:
   - Several bars per line, depending on window width, with lines stacked. The current bar is highlighted and the page turns as the song plays.
-  - Notes sit on a 16th-note grid with **rhythm notation** underneath (stems, flags, dots, beams per beat). Chord names, bar numbers and beat ticks are shown, plus ↓/↑ strum arrows for the rhythm part.
+  - Notes sit on a 16th-note grid with **rhythm notation** underneath (stems, flags, dots, beams per beat). Chord names, bar numbers and beat ticks are shown.
   - **Playable fingering, for guitar and bass**: every tab column is fingered as one shape, exactly as it's displayed.
     - **Shapes**: one note per string, lower notes on lower strings, at most four fingers (a barre counts as one), no muted strings inside a shape.
     - **Hand span**: 4 frets on guitar; on bass 3 frets in the low positions (1-2-4 fingering) and 4 higher up. A one-fret stretch is allowed only from the 5th fret up.
-    - **Moving the hand**: the hand stays in one position and only moves when it must, and big shifts need time. Chord shapes may slide, and rests and open strings free the hand. It prefers the lower neck and open strings where they fit.
+    - **Moving the hand**: the hand stays in one position and only moves when it must, and big shifts need time. Chord shapes may slide, and rests and open strings free the hand. Riffs and chords prefer the lower neck and open strings; **solos sit in the key's pentatonic box** (A minor or C major: 5th fret).
     - **Octave marks**: a note that can't be reached in time, or lies outside the instrument's range, is moved an octave and marked 8va/8vb.
   - **Tunings**: Standard, E♭, Drop D, D, Drop C♯, Drop C, C, Drop B, B, Drop A, 7-string (B, Drop A) and 8-string for guitar; Standard, E♭, Drop D, D, Drop C and 5-string for bass. The tuning is **suggested from the part's lowest notes** and can be changed from the toolbar; the tab is re-fingered instantly.
-  - Click anywhere in the tab to jump there.
+  - Click anywhere in the tab to jump there. **Double-click a note** to play it on another string or delete it. Notes the transcription heard only faintly are drawn dashed.
 - **Tempo and bars** (one tempo per song, shared by all parts):
-  - Detected with an onset-envelope autocorrelation that weighs several metrical levels. After stem separation it is **re-detected from the drums stem**, together with the bar position. The beat grid for transcriptions also comes from the drums stem or the full mix, never from an isolated vocal or guitar stem.
+  - Detected with an onset-envelope autocorrelation that weighs several metrical levels. After stem separation it is **re-detected from the drums stem**, together with the bar position. The waveform, chord sheet and tab all count bars from the same beat 1.
   - A **beat light** (four dots, bright on beat 1) shows at a glance whether the tempo and bar lines are right.
   - **Tempo menu**: ½× / ⅔× / 1.5× / 2× related tempos, ±1 BPM, and **Detect from Drums Stem**.
-  - **Tap tempo**: tap along on the beat while the song plays (this works at slowed-down speeds too). **Beat Here** puts beat 1 at the playhead.
+  - **Tap tempo**: tap along on the beat while the song plays (this works at slowed-down speeds too); the first tap is beat 1. **Beat Here** puts beat 1 of the bar at the playhead.
   - A tempo you set yourself is never overwritten automatically.
 - **Piano roll** with a keyboard whose keys light up as each note plays, plus note names on the bars.
 - A **current / next notes** display, with the current lyric line underneath.
 - Drag to scrub and click to jump. Speed, looping and transpose all apply (transposing re-fingers the tab).
 - **Hear Tab**: plays the transcription with a built-in synth (plucked strings for guitar and bass, a soft tone for vocals), in sync with the song. It follows speed, loop and transpose. Mute or solo stems to compare it with the real part and hear where the tab is wrong.
 - **Export for Guitar Pro / MuseScore / TuxGuitar** as MusicXML: a TAB staff with the tuning and every note's string and fret, rhythm on the 16th grid, tied across bar lines, plus the tempo. In Guitar Pro, use File › Import › MusicXML.
-- **Export MIDI** (open it in GarageBand, Logic or MuseScore to see sheet music; notes are on the 16th grid and the first beat is aligned to the bar), or **copy / save a plain-text tab** with a rhythm line and down/up strum markers.
+- **Export MIDI** (open it in GarageBand, Logic or MuseScore to see sheet music; notes are on the 16th grid and the first beat is aligned to the bar), or **copy / save a plain-text tab** with a rhythm line.
 - Transcription is automatic and approximate. It works best when the part stands out in the mix.
 
 ### Lyrics
@@ -120,7 +127,7 @@ Unzip, move **SlowFlowX.app** to Applications, then **right-click → Open** the
 - 16- or 24-bit. Rendering runs offline, faster than real time.
 
 ### Look & feel
-- **Adaptive layout**: the header, waveform and stem mixer always keep their full height, and the Chords & Lyrics or Tab & Notes panel fills the rest. On small windows the workspace scrolls instead of squeezing, and the transport bar stays pinned to the bottom.
+- **No-scroll layout**: no toolbar strip; header, waveform, stem mixer and the Chords & Lyrics or Tab & Notes panel always fit the window (the waveform gives up height on small windows), and the transport bar stays pinned to the bottom.
 - Native SwiftUI with **7 themes**: Midnight, Aurora, Ember, Ocean, Graphite, Paper (light) and Sakura (light).
 - A custom app icon.
 
@@ -184,6 +191,17 @@ Notes:
 - Both apps are signed ad-hoc. On another Mac, right-click the app and choose **Open** the first time, or clear the quarantine flag with `xattr -dr com.apple.quarantine SlowFlowX.app`.
 - Stem separation with Demucs uses the GPU (MPS) on Apple Silicon. On Intel it runs on the CPU, which is noticeably slower.
 
+### Evaluation
+
+`Tools/eval/Run Eval.command` (double-click) builds the app and measures it on a synthetic test set with exact answers – chords, key, tempo, beats, bar 1, parts, chart alignment, notes per part, lead/rhythm split, tuning guess and tab fingering:
+
+```bash
+python3 Tools/eval/make_corpus.py TestData/synthetic        # 12 songs, numpy only (TestData/ is not committed)
+./build/arm64/SlowFlowX.app/Contents/MacOS/SlowFlowX --eval "$PWD/TestData/synthetic" --label mine
+```
+
+Reports land next to the test songs; dated copies of past runs are in `docs/eval/`.
+
 To work in Xcode, open `Package.swift` and run the **SlowFlowX** scheme. Use the `.app` from the build script for speech transcription, because that feature needs the permission string in `Info.plist`.
 
 The Metal shaders are compiled at runtime from `MetalShaders.swift`. You don't need the separate Metal toolchain or a `.metallib` build step.
@@ -211,12 +229,14 @@ Sources/SlowFlowX/
   App/        SlowFlowXApp (scene, menus, key monitor), AppModel (state & workflows)
   Audio/      PlaybackEngine (multi-stem AVAudioEngine + TimePitch), SpectrumTap (live FFT), TranscriptionSynth (Hear Tab),
               AudioExporter (offline WAV render of the mix or any stems)
-  Analysis/   AudioLoader (decode/resample), ChordAnalyzer (STFT → chroma → Viterbi, key, tempo),
+  Analysis/   AudioLoader (decode/resample, stereo), ChordAnalyzer (STFT → chroma → beat Viterbi, key, tempo),
+              ChartAligner (pasted chart → audio), SongStructure (bar 1, parts),
               BasicPitch (Core ML note model + note decoding, part clean-up),
-              MelodyAnalyzer (neural transcription, classic salience tracker as fallback),
-              OnsetDetector (attacks, beat position)
-  Models/     Song/chord/lyrics models, Melody (notes, tunings, tab fingering, MIDI & text-tab export),
-              MusicXMLExport (Guitar Pro / MuseScore)
+              MelodyAnalyzer (part transcription), GuitarSplitter (lead / rhythm from the stereo guitar stem),
+              OnsetDetector (attacks, beat position), LyricsTiming (timing for unsynced lyrics)
+  Eval/       Evaluator (`--eval`: measures the analysis on a test set)
+  Models/     Song/chord/lyrics models, ChordChart (chart parsing), ChordEditing,
+              Melody (notes, tunings, tab fingering, MIDI & text-tab export), MusicXMLExport (Guitar Pro / MuseScore)
   Metal/      MetalShaders (MSL source), MetalContext (pipelines + GPU compute),
               MetalViews (waveform & spectrum renderers, mouse/trackpad handling)
   Services/   YouTubeDownloader (yt-dlp), LyricsService (LRCLIB + Speech), ProcessRunner,
@@ -226,7 +246,8 @@ Sources/SlowFlowX/
               lyrics, melody tab & piano roll, transport, export sheet, settings
 Resources/    Info.plist, AppIcon.icns, AppIcon.iconset, AppIcon-1024.png
 Scripts/      build_app.sh
-docs/         screenshot.png
+Tools/eval/   make_corpus.py (synthetic test songs), Run Eval.command
+docs/         screenshot.png, eval/ (evaluation reports)
 .github/      workflows/release.yml (builds and releases both architectures)
 ```
 
@@ -243,8 +264,8 @@ Your library (audio, stems and analysis) is stored in `~/Library/Application Sup
 - **Demucs won't install** (Rust / PyO3 / "Python version is newer than … supported"): install with Python 3.12 as shown under Requirements.
 - **Demucs installed but separation fails**: use **Repair Demucs** (Stems bar or Settings › Tools).
 - **Demucs fails or is slow**: make sure `demucs` runs in Terminal (`demucs --help`). A TorchCodec error means torchaudio is too new, so reinstall with the 2.8 pins. The first run downloads the model. If the GPU fails, SlowFlowX retries on the CPU, which is slower. The built-in separator always works.
-- **Messy tab / notes**: separate the stems with Demucs first, then use **Transcribe from Stem**. Parts transcribed before version 1.1 show **Update Transcription** (it switches them to the neural model). If the shapes look unplayable, check the **tuning** menu: down-tuned songs look wrong in standard tuning. Two guitars on one stem (lead and rhythm together) are transcribed together. Slowing down doesn't affect the transcription, but it makes checking by ear much easier.
-- **Wrong chords**: automatic recognition is an estimate. It is very good for practice charts, but dense mixes, heavy distortion or jazz voicings will cause errors. Use the chord grid together with your ears.
+- **Messy tab / notes**: use Demucs for the stems (the quick built-in split is rough). Parts transcribed by an older version show **Update Transcription**. If the shapes look odd, check the **tuning** menu: down-tuned songs look wrong in standard tuning. Lead and rhythm are only told apart when they sit in different places in the stereo field; a mono guitar stem is transcribed as one part. Double-click wrong notes to fix or delete them. Slowing down doesn't affect the transcription, but it makes checking by ear much easier.
+- **Wrong chords**: automatic recognition is an estimate. Separate the stems (chords then come from the instruments with the bass root), look at the chords marked "?", double-click to correct them – or paste a chord chart from a tab site and let SlowFlowX place it on the audio.
 
 ## Credits
 

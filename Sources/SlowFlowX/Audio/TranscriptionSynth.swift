@@ -13,7 +13,7 @@ enum TranscriptionSynth {
         let total = Int(duration * sr) + 1
         var out = [Float](repeating: 0, count: total)
 
-        let notes = track.usesStrums ? [] : track.notes
+        let notes = track.notes
         let pluck = track.source != .vocal
         let isBass = track.source == .bass
         var rng = SystemRandomNumberGenerator()

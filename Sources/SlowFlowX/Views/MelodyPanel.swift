@@ -69,7 +69,6 @@ struct MelodyPanel: View {
 
                 Menu {
                     Button("Export for Guitar Pro / MuseScore (MusicXML)…") { model.exportMusicXML(song.id, source: source) }
-                        .disabled(track?.usesStrums ?? true)
                     Button("Export MIDI…") { model.exportMIDI(song.id, source: source) }
                     Button("Copy as Text Tab") { model.copyASCIITab(song.id, source: source) }
                     Button("Save Text Tab…") { model.saveASCIITab(song.id, source: source) }
@@ -120,11 +119,11 @@ struct MelodyPanel: View {
                         TabSheetView(events: Self.sheetEvents(song: song, track: track, chords: chords,
                                                               grid: grid, transpose: transpose),
                                      instrument: track.instrument,
-                                     showsStrokes: track.usesStrums,
+                                     showsStrokes: false,
                                      chords: chords, grid: grid,
                                      time: player.currentTime, transpose: transpose,
                                      onSeek: { player.seek(to: $0) },
-                                     onEditNote: track.usesStrums ? nil : { i, anchor in noteAnchor = anchor; editingNote = i })
+                                     onEditNote: { i, anchor in noteAnchor = anchor; editingNote = i })
                         .popover(isPresented: Binding(get: { editingNote != nil }, set: { if !$0 { editingNote = nil } }),
                                  attachmentAnchor: .point(noteAnchor), arrowEdge: .top) {
                             if let i = editingNote, track.notes.indices.contains(i) {
@@ -132,7 +131,7 @@ struct MelodyPanel: View {
                             }
                         }
                     case .piano:
-                        PianoRollView(notes: track.displayNotes(chords: chords),
+                        PianoRollView(notes: track.notes,
                                       chords: chords, grid: grid, quantize: 0,
                                       time: player.currentTime, window: windowSeconds, transpose: transpose,
                                       onSeek: { player.seek(to: $0) })
@@ -150,7 +149,8 @@ struct MelodyPanel: View {
                     Image(systemName: "waveform.slash").font(.system(size: 26)).foregroundStyle(theme.subtextColor)
                     Text("No clear \(source.label.lowercased()) found")
                         .font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.textColor)
-                    Text("Try another part, or transcribe again.")
+                    Text(track?.isOutdated == true ? "This part was transcribed by an older version – transcribe it again."
+                                                    : "Try another part, or transcribe again.")
                         .font(.system(size: 12)).foregroundStyle(theme.subtextColor)
                     Button("Transcribe Again") { model.analyzeMelody(song.id, source: source) }
                         .buttonStyle(GhostButtonStyle())
@@ -178,22 +178,9 @@ struct MelodyPanel: View {
         .onChange(of: key) { _, _ in autoTranscribe() }
     }
 
-    /// Notes (or strums) placed on the 16th-note grid for the sheet-style tab.
+    /// Notes placed on the 16th-note grid for the sheet-style tab.
     @MainActor static func sheetEvents(song: Song, track: MelodyTrack, chords: [ChordSegment],
                             grid: RhythmGrid, transpose: Int) -> [SheetEvent] {
-        if track.usesStrums {
-            let strums = track.strums ?? []
-            let q = RhythmQuantizer.quantize(starts: strums.map(\.start), ends: strums.map(\.end), grid: grid, resolution: 1)
-            return q.map { e in
-                let s = strums[e.index]
-                var frets: [Int: Int] = [:]
-                if let c = MelodyTrack.chord(at: s.start + 0.02, in: chords),
-                   let v = GuitarChords.voicing(root: (c.root + transpose + 12) % 12, quality: c.quality) {
-                    for (i, f) in v.frets.enumerated() where f >= 0 { frets[i] = f }
-                }
-                return SheetEvent(grid: e, start: s.start, end: s.end, frets: frets, mark: nil, down: s.down)
-            }
-        }
         // Fingered per tab column: everything drawn together was fingered together.
         let layout = FingeringCache.layout(songID: song.id, track: track, transpose: transpose, grid: grid)
         let positions = layout.positions
@@ -238,14 +225,10 @@ struct MelodyPanel: View {
     static let weakNote: Float = 0.35
 
     private func footnote(_ track: MelodyTrack) -> String {
-        if track.usesStrums {
-            return "Older transcription: strum times only, chord shapes from the chord analysis. Use Update Transcription to get the notes that are actually played."
+        if track.isOutdated {
+            return "Transcribed by an older version of SlowFlowX – use Update Transcription for the current note detection and fingering."
         }
-        if track.usesNeuralModel {
-            let from = track.stemUsed == nil ? "the full mix (separate stems for much better results)" : "the isolated stem"
-            return "Notes detected by a neural transcription model from \(from), then fingered for \(track.instrument.label). Check by ear and change the tuning if the shapes look odd. Click to jump."
-        }
-        return "Auto-transcribed with the classic single-note tracker (the neural model was not available). Click to jump."
+        return "Notes detected by a neural transcription model from the isolated stem, then fingered for \(track.instrument.label). Check by ear and change the tuning if the shapes look odd. Click to jump, double-click a note to change it."
     }
 
     /// Transcribe automatically the first time a part is shown.
@@ -347,7 +330,7 @@ private struct RhythmToolbar: View {
                 .help("This part was transcribed with an older version. Transcribe again for the latest note detection: the neural model for real chords and riffs, and removal of stray overtone notes.")
             }
 
-            if !track.usesStrums && !track.isEmpty {
+            if !track.isEmpty {
                 let on = model.guideSource == track.source && model.player.guideActive
                 Button {
                     model.setGuide(song.id, source: on ? nil : track.source)
@@ -371,7 +354,7 @@ private struct RhythmToolbar: View {
                 }
             }
 
-            if track.source != .vocal && !track.usesStrums {
+            if track.source != .vocal {
                 let current = track.instrument
                 Menu {
                     Section(track.tuningUserSet == true ? "Tuning" : "Tuning (detected from the lowest notes)") {
@@ -448,11 +431,7 @@ private struct NowNoteBar: View {
         let lyricLine: String? = song.lyrics.flatMap { l in l.lineIndex(at: time).map { l.lines[$0].text } }
 
         HStack(alignment: .center, spacing: 16) {
-            if track.usesStrums {
-                rhythmContent
-            } else {
-                melodyContent
-            }
+            melodyContent
             if let lyricLine, !lyricLine.isEmpty {
                 Text("♪ " + lyricLine)
                     .font(.system(size: 12.5, weight: .medium))
@@ -460,8 +439,7 @@ private struct NowNoteBar: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
-            Badge(text: "\(track.eventCount) \(track.usesStrums ? "strums" : "notes")"
-                  + (track.usesNeuralModel ? " · Core ML" : (track.usedMetal ? " · Metal" : "")))
+            Badge(text: "\(track.notes.count) notes")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.elevatedColor))
@@ -511,42 +489,6 @@ private struct NowNoteBar: View {
         return out
     }
 
-    @ViewBuilder private var rhythmContent: some View {
-        let strums = track.strums ?? []
-        let idx = track.strumIndex(at: time)
-        let chord = MelodyTrack.chord(at: time, in: chords)
-        let nextStart = strums.firstIndex { $0.start > time } ?? strums.count
-        let upcoming = Array(strums[nextStart..<min(strums.count, nextStart + 12)])
-        VStack(alignment: .leading, spacing: 0) {
-            Text("STRUM")
-                .font(.system(size: 10, weight: .semibold)).tracking(1.2)
-                .foregroundStyle(theme.subtextColor)
-            HStack(spacing: 6) {
-                Text(chord?.name(transpose: transpose) ?? "—")
-                    .font(.system(size: 30, weight: .heavy, design: .rounded))
-                    .foregroundStyle(theme.accentGradient)
-                if let idx {
-                    Image(systemName: strums[idx].down ? "arrow.down" : "arrow.up")
-                        .font(.system(size: 22, weight: .heavy))
-                        .foregroundStyle(theme.accent2Color)
-                }
-            }
-            .frame(minWidth: 96, alignment: .leading)
-        }
-        HStack(spacing: 4) {
-            Text("NEXT")
-                .font(.system(size: 10, weight: .semibold)).tracking(1.2)
-                .foregroundStyle(theme.subtextColor)
-            ForEach(upcoming) { s in
-                Image(systemName: s.down ? "arrow.down" : "arrow.up")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(s.down ? theme.accentColor : theme.accent2Color)
-                    .frame(width: 18, height: 20)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(theme.surfaceColor))
-                    .opacity(0.5 + Double(min(s.strength, 1)) * 0.5)
-            }
-        }
-    }
 }
 
 // MARK: - Shared timeline helpers
