@@ -299,7 +299,8 @@ private struct RhythmToolbar: View {
             .buttonStyle(GhostButtonStyle())
 
             if let stem = track.stemUsed.flatMap(StemKind.init(rawValue:)) {
-                Badge(text: "from \(stem.label.lowercased()) stem", tint: stem.color)
+                Badge(text: "from \(stem.label.lowercased()) stem" + (track.stereoPart.map { ", \($0)" } ?? ""), tint: stem.color)
+                    .help(track.stereoPart.map { "This guitar was found \($0 == "wide" ? "spread wide (double-tracked)" : "on the \($0)") in the stereo guitar stem" } ?? "")
             } else if song.stems?.bestStem(for: track.source) != nil {
                 Button {
                     model.analyzeMelody(song.id, source: track.source)

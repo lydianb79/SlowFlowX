@@ -144,6 +144,8 @@ CASES = [
         ('A', [('C', 4), ('G', 4), ('Am', 4), ('F', 4)], 8),
         ('B', [('F', 4), ('G', 4), ('C', 4), ('Am', 4)], 8),
         ('Outro', [('C', 16)], 4)]}),
+    # Double-tracked rhythm guitar left and right, lead in the middle (classic rock production).
+    ('A_minor_double_tracked', 'Am', True, 116, [('Am', 4), ('G', 4), ('F', 4), ('E', 4)], 'std', 0, {'double_rhythm': True}),
 ]
 
 def write_wav(path, x, stereo=False):
@@ -175,6 +177,8 @@ def make(case, outdir, bars=16):
     N = int(dur * SR)
     stems = {k: np.zeros(N) for k in ['bass', 'keys', 'drums', 'vocals']}
     gL = np.zeros(N); gR = np.zeros(N)              # rhythm left, lead right (stereo guitar stem)
+    gL2 = np.zeros(N)                                # second rhythm take (double-tracked songs)
+    double = opt.get('double_rhythm', False)
     notes = {'bass': [], 'rhythm': [], 'lead': [], 'vocal': []}
     chords = []
     t_beat = 0
@@ -204,6 +208,9 @@ def make(case, outdir, bars=16):
                 t0 = st + j * 0.012
                 d = step * beat * 0.95
                 add(gL, 0.16 * pluck(hz(m, cents), d, bright=0.75), t0)
+                if double:                           # another take: a little early/late, slightly detuned
+                    t2 = max(0.0, t0 + rng.uniform(-0.018, 0.018))
+                    add(gL2, 0.16 * pluck(hz(m, cents + 6), d, bright=0.7), t2)
                 notes['rhythm'].append((t0, t0 + d, m, s, f))
         # bass: root on 8ths (octave 2), from bass_from
         if t_beat >= bass_from:
@@ -253,12 +260,15 @@ def make(case, outdir, bars=16):
         add(stems['drums'], drum('hat', 0.08), t0); add(stems['drums'], drum('hat', 0.08), t0 + beat / 2)
 
     d = os.path.join(outdir, name); os.makedirs(d, exist_ok=True)
-    guitar = np.vstack([gL + 0.15 * gR, gR + 0.15 * gL])
+    if double:                                       # rhythm spread wide, lead in the middle
+        guitar = np.vstack([gL + 0.7 * gR, gL2 + 0.7 * gR])
+    else:
+        guitar = np.vstack([gL + 0.15 * gR, gR + 0.15 * gL])
     write_wav(os.path.join(d, 'guitar.wav'), guitar, stereo=True)
     for k in ['bass', 'drums', 'vocals']:
         write_wav(os.path.join(d, k + '.wav'), stems[k])
     write_wav(os.path.join(d, 'other.wav'), stems['keys'])
-    mix = stems['bass'] * 0.9 + stems['drums'] * 0.6 + stems['vocals'] + stems['keys'] + (gL + gR) * 0.9
+    mix = stems['bass'] * 0.9 + stems['drums'] * 0.6 + stems['vocals'] + stems['keys'] + (gL + gL2 * 0.9 + gR) * 0.9
     write_wav(os.path.join(d, 'mix.wav'), mix)
     with open(os.path.join(d, 'chords.lab'), 'w') as f:
         for st, en, lab in chords: f.write(f"{st:.3f}\t{en:.3f}\t{lab}\n")

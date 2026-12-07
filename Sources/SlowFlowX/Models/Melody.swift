@@ -99,6 +99,8 @@ struct MelodyTrack: Codable, Hashable {
     var strums: [Strum]? = nil
     /// Stem the part was transcribed from (nil = full mix).
     var stemUsed: String? = nil
+    /// Where in the stereo guitar stem the part was found ("left", "right", "centre", "wide").
+    var stereoPart: String? = nil
     /// Transcription algorithm version (older tracks offer "Update Transcription").
     var version: Int? = nil
     /// Tuning used for the tab (id of a `Tuning` preset; nil = standard).
@@ -107,7 +109,7 @@ struct MelodyTrack: Codable, Hashable {
     var tuningUserSet: Bool? = nil
     /// "basic-pitch" (neural, polyphonic) or nil (classic single-pitch tracker).
     var engine: String? = nil
-    static let currentVersion = 6
+    static let currentVersion = 7
     var isOutdated: Bool { (version ?? 0) < Self.currentVersion }
     var usesNeuralModel: Bool { engine == "basic-pitch" }
 

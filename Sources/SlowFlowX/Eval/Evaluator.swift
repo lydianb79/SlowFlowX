@@ -37,6 +37,7 @@ enum Evaluator {
         var notesF: [String: Double] = [:]               // part → onset+pitch F-measure
         var notesP: [String: Double] = [:]
         var notesR: [String: Double] = [:]
+        var guitarSide: [String: String] = [:]          // part → stereo position used ("-" = no split)
         var tuningTruth = "", tuningFound: [String: String] = [:]
         var tabAgreement: [String: Double] = [:]          // fingering of the true notes vs. the true string/fret
         var tabUnplayable: [String: Int] = [:]            // columns beyond the hand span / >4 fingers
@@ -216,6 +217,7 @@ enum Evaluator {
             r.notesR[source.rawValue] = s.r
             r.notesF[source.rawValue] = s.f
             if source != .vocal { r.tuningFound[source.rawValue] = track.tuningID ?? "std" }
+            if source == .lead || source == .rhythm { r.guitarSide[source.rawValue] = track.stereoPart ?? "-" }
         }
 
         // Fingering of the true notes (isolates the tab layer from transcription errors)
@@ -264,7 +266,8 @@ enum Evaluator {
             md += (r.downbeatCorrect ? "✅" : "❌") + " | " + r.sections
                 + (r.sectionsTruth.isEmpty ? "" : (r.sections == r.sectionsTruth ? " ✅" : " ❌ (\(r.sectionsTruth))")) + " | "
             md += pct(r.notesF["bass"] ?? 0) + " | "
-            md += pct(r.notesF["lead"] ?? 0) + " (" + pct(r.notesP["lead"] ?? 0) + "/" + pct(r.notesR["lead"] ?? 0) + ") | "
+            md += pct(r.notesF["lead"] ?? 0) + " (" + pct(r.notesP["lead"] ?? 0) + "/" + pct(r.notesR["lead"] ?? 0) + ") "
+                + (r.guitarSide["lead"] ?? "-") + "/" + (r.guitarSide["rhythm"] ?? "-") + " | "
             md += pct(r.notesF["rhythm"] ?? 0) + " | " + pct(r.notesF["vocal"] ?? 0) + " | " + tun + " | "
             md += pct(r.tabAgreement["lead"] ?? 0) + " / " + pct(r.tabAgreement["rhythm"] ?? 0) + " | "
             md += "\((r.tabUnplayable["lead"] ?? 0) + (r.tabUnplayable["rhythm"] ?? 0)) |\n"
